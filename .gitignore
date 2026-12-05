@@ -1,0 +1,15 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.kotlin/
+docs/phase0_device_report.txt
+signing/
+*.apk
+docs/logcat_son.txt
+docs/*_son.txt
+scripts/apk/
+*.jks
+keystore.properties

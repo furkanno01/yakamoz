@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="listen"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_listen"
+        android:shortcutShortLabel="@string/shortcut_listen"
+        android:shortcutLongLabel="@string/shortcut_listen_long">
+        <intent
+            android:action="com.furkan.asistan.LISTEN"
+            android:targetPackage="com.yakamoz.app"
+            android:targetClass="com.furkan.asistan.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="toggle_wake"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_wake"
+        android:shortcutShortLabel="@string/shortcut_wake"
+        android:shortcutLongLabel="@string/shortcut_wake_long">
+        <intent
+            android:action="com.furkan.asistan.TOGGLE_WAKE"
+            android:targetPackage="com.yakamoz.app"
+            android:targetClass="com.furkan.asistan.ui.MainActivity" />
+    </shortcut>
+</shortcuts>
