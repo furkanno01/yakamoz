@@ -19,7 +19,9 @@ private val UNICODE_FLAG_SUPPORTED: Boolean =
  * Android API'si kullanmaz; unit test ile doğrulanır.
  */
 class LocalCommandParser(
-    /** Bugünün tarihi (hava "cumartesi", saatli hatırlatma). Testte sabitlenebilir. */
+    /** Son birkaç dakikada mesaj atan ve bildirimi hâlâ duran kişiler (kısa "… yaz" = ona cevap). */
+    private val freshSenders: () -> List<String> = { emptyList() },
+    /** Bugünün tarihi (hava "cumartesi", saatli hatırlatma). Testte sabitlenebilir. Son parametre kalsın (sondaki lambda). */
     private val today: () -> java.util.Calendar = { java.util.Calendar.getInstance() },
 ) {
 
@@ -74,6 +76,8 @@ class LocalCommandParser(
         rx("^(.+?) (?:ekle|yaz) (.+?) listesine$").find(s)?.let {
             return ToolCall("add_to_list", mapOf("list" to it.groupValues[2], "items" to it.groupValues[1]))
         }
+        // ---- gelen mesaja kısa cevap ----
+        parseReply(s)?.let { return it }
         // ---- notlar ----
         rx("^not (?:al|et|tut):? (.+)$").find(s)?.let { return ToolCall("add_note", mapOf("text" to it.groupValues[1])) }
         rx("^(.+?) diye (?:bir )?not (?:al|et|tut)$").find(s)?.let { return ToolCall("add_note", mapOf("text" to it.groupValues[1])) }
@@ -146,6 +150,47 @@ class LocalCommandParser(
     /** "ilacımı içmeyi" → "ilacımı içmek"; "çamaşırı" olduğu gibi */
     private fun reminderText(t: String): String =
         t.replace(rx("(mayı|meyi)$"), { m -> if (m.value == "mayı") "mak" else "mek" }).trim()
+
+    /**
+     * "cevap ver tamam aşkım", "ayşeme cevap ver geliyorum", "tamam diye cevap ver" → son mesaja yanıt.
+     * Kişi söylenmeden "tamam aşkım yaz" yalnızca az önce mesaj gelmişse yanıt sayılır.
+     */
+    private fun parseReply(s: String): ToolCall? {
+        val verbs = "(?:cevap ver|cevap yaz|cevapla|yanıt ver|yanıtla)"
+        fun reply(to: String?, msg: String): ToolCall? {
+            val m = msg.trim().trim(':').trim()
+            if (m.isEmpty()) return null
+            return ToolCall("reply_message", if (to == null) mapOf("message" to m) else mapOf("to" to to, "message" to m))
+        }
+        rx("^(?:(\\S+) )?$verbs:? (.+)$").find(s)?.let {
+            val who = it.groupValues[1].takeIf { w -> w.isNotEmpty() && w !in setOf("ona", "şuna", "buna", "hemen", "bir") }
+            return reply(who?.let { w -> stripDative(w) }, it.groupValues[2])
+        }
+        rx("^(.+?) diye $verbs$").find(s)?.let { return reply(null, it.groupValues[1]) }
+        // Kişisiz "… yaz": sadece taze mesaj varsa ve başka bir şey (liste, not, şiir…) kastedilmiyorsa
+        val m = rx("^(.+?) (?:diye )?yaz$").find(s) ?: return null
+        val body = m.groupValues[1]
+        if (rx("\\b(whatsapp|mesaj|sms|liste|not|şiir|mail|e-?posta|hikaye|masal|bana|kod|yazı|hatırlat|takvim)").containsMatchIn(body)) return null
+        if (body.split(' ').size > 12) return null
+        val senders = freshSenders()
+        if (senders.isEmpty()) return null
+        // İlk kelime az önce yazan kişiyse ("ayşeme tamam aşkım yaz") alıcı odur, gerisi mesaj
+        val first = body.substringBefore(' ')
+        val rest = body.substringAfter(' ', "")
+        if (rest.isNotEmpty()) {
+            val stem = stripDative(first)
+            senders.firstOrNull { com.furkan.asistan.integration.MessageMatch.senderMatches(it, stem) }
+                ?.let { return reply(it, rest) }
+        }
+        return reply(null, body)
+    }
+
+    /** "ayşeme" → "ayşem", "ahmet'e" → "ahmet", "anneye" → "anne" */
+    private fun stripDative(w: String): String {
+        if (w.contains('\'')) return w.substringBefore('\'')
+        for (sfx in listOf("ya", "ye", "a", "e")) if (w.length > sfx.length + 2 && w.endsWith(sfx)) return w.dropLast(sfx.length)
+        return w
+    }
 
     private fun parseInfo(s: String): ToolCall? {
         // ---- hava durumu ----
@@ -239,6 +284,7 @@ class LocalCommandParser(
     }
 
     private fun parseVolume(s: String): ToolCall? {
+        parseMisheardVolume(s)?.let { return it }
         if (!rx("\\bses\\w*\\b").containsMatchIn(s)) return null
         if (rx("\\b(ses kayd|sesli mesaj)").containsMatchIn(s)) return null
         firstNumber(s)?.let { n ->
@@ -253,6 +299,19 @@ class LocalCommandParser(
             rx("\\b(aç|yükselt|artır|arttır|yükselt)\\w*").containsMatchIn(s) -> ToolCall("set_volume", mapOf("action" to "up"))
             else -> null
         }
+    }
+
+    /**
+     * Tanıyıcının "sesi 75 yap"ı yanlış duyduğu biçimler (telefonda görüldü: "okul 75 yap",
+     * "kaç seviyesine 75 kat", "kesin 75 mi"). Kısa cümle + 0-100 arası sayı + ayar fiili = ses seviyesi.
+     */
+    private fun parseMisheardVolume(s: String): ToolCall? {
+        if (rx("\\b(parlaklı|alarm|saat|dakika|saniye|zamanlayıcı|hatırlat|ara|liste|derece|kilo|lira|tl)\\w*").containsMatchIn(s)) return null
+        val m = rx("^(?:(okul|kesin|kes|sesin|sesi|ses|set|es|beş|kaç|sen|seviye\\w*|(?:ses|kaç|beş|kes)\\s+seviye\\w*|medya(?: sesi\\w*)?)\\s+)?(?:yüzde\\s*)?(\\d{1,3})\\s*(?:'?[ea]|'?ya|'?ye)?\\s+(yap|kat|getir|ayarla|olsun|mi|yapar mısın|yapsana|çek|düşür|çıkar|indir)$").find(s) ?: return null
+        val n = m.groupValues[2].toIntOrNull() ?: return null
+        if (n > 100) return null
+        // Önek yoksa ("75 yap") yine ses kabul edilir; ses en sık ayarlanan şey
+        return ToolCall("set_volume", mapOf("action" to "set", "level" to n))
     }
 
     private fun parseBrightness(s: String): ToolCall? {
@@ -310,7 +369,9 @@ class LocalCommandParser(
             return ToolCall("play_music")
         }
         val isOpenVerb = rx("\\b(aç|açar mısın|açsana|başlat|oynat)$").containsMatchIn(s)
-        if (!hadSpotify && isOpenVerb) return null
+        // "tarkan şarkısı aç", "sezen aksu şarkılarını aç": şarkı/albüm kelimesi varsa "aç" da müzik demektir
+        val namesSong = rx("\\s(şarkısını|şarkılarını|şarkıları|şarkısı|şarkı|müziğini|müziği|albümünü|albümü|parçasını|parçası)$").containsMatchIn(rest)
+        if (!hadSpotify && isOpenVerb && !namesSong) return null
         val query = rest
             .replace(rx("\\s+(şarkısını|şarkılarını|şarkıları|şarkısı|şarkı|müziğini|müziği|müzik|albümünü|parçasını)$"), "")
             .replace(rx("^(şarkı|müzik)\\s+"), "")

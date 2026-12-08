@@ -31,7 +31,9 @@ class Assistant(
     private val context: Context,
     private val settings: AppSettings,
     val executor: ToolExecutor = ToolExecutor(context),
-    private val parser: LocalCommandParser = LocalCommandParser(),
+    private val parser: LocalCommandParser = LocalCommandParser(
+        freshSenders = { com.furkan.asistan.integration.NotificationReader.freshReplySenders() }
+    ),
 ) {
     val gemini = GeminiClient(
         apiKeyProvider = { settings.apiKey },
@@ -323,7 +325,7 @@ class Assistant(
         /** P0-3: onay cümlesinde düzeltme varsa ("evet ama geldim yaz") onay sayılmaz */
         private val CORRECTION = Regex("(?:^|\\s)(ama|fakat|yalnız|yerine|değil|degil|düzelt|değiştir|degistir|şöyle|şunu|başka|yanlış|yanlis)(?:\\s|$)")
         /** Cümle SADECE onay kelimelerinden oluşmalı */
-        private val YES_ONLY = Regex("^(?:(?:evet|gönder|gönderebilirsin|tamam|olur|onaylıyorum|onayla|doğru|aynen|peki|tabii|tabi|kesinlikle|lütfen|yap|ara|yaz|he|hı hı|okey|ok)\\s*)+$")
+        private val YES_ONLY = Regex("^(?:(?:evet|evt|gönder|gönderebilirsin|tamam|tamamdır|olur|onaylıyorum|onayla|onay|doğru|aynen|peki|tabii|tabi|kesinlikle|lütfen|yap|yapabilirsin|ara|yaz|he|hı hı|hıhı|okey|ok|kaydet|kayıt et|kaydedebilirsin|ekle|kur|başlat|aç|sil|çal|devam|devam et|olsun|öyle|öyle olsun|evet evet)\\s*)+$")
 
         /** true = evet, false = hayır, null = belirsiz (yeni komut olabilir; bekleyen işlem yapılmaz) */
         fun classifyYesNo(text: String): Boolean? {

@@ -53,13 +53,28 @@ class SpeechInput(private val context: Context) {
         routedToHeadset = false
     }
 
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val earcon = Earcon(context)
+
+    /**
+     * Dinlemeye başla. Tanıyıcı turlar arasında yeniden kullanılır: her turda yok edip yenisini kurmak
+     * Google servisinin bağlantıyı koparmasına (hata 11) yol açıyordu. Yine de bağlantı koparsa
+     * tanıyıcı bir kez sıfırdan kurulup tekrar denenir.
+     */
     fun start(listener: Listener) {
-        stop()
+        main.removeCallbacksAndMessages(null)
+        recognizer?.let { runCatching { it.cancel() } }
         routeToHeadsetMic()
-        val r = SpeechRecognizer.createSpeechRecognizer(context)
-        recognizer = r
+        begin(listener, retried = false)
+    }
+
+    private fun begin(listener: Listener, retried: Boolean) {
+        val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = listener.onReady()
+            override fun onReadyForSpeech(params: Bundle?) {
+                earcon.listening() // "hıhı": artık konuşabilirsin
+                listener.onReady()
+            }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) = listener.onLevel(rmsdB)
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -79,8 +94,15 @@ class SpeechInput(private val context: Context) {
             }
 
             override fun onError(error: Int) {
+                Log.i(TAG, "STT hata kodu $error" + if (retried) " (yeniden denemeden sonra)" else "")
+                // Servis bağlantısı koptu / tanıyıcı takıldı: sıfırdan kurup bir kez daha dene
+                if (!retried && error in RETRYABLE) {
+                    recognizer?.let { runCatching { it.destroy() } }
+                    recognizer = null
+                    main.postDelayed({ begin(listener, retried = true) }, 350)
+                    return
+                }
                 releaseHeadsetMic()
-                Log.i(TAG, "STT hata kodu $error")
                 val silence = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Ses tanıma için internet gerekiyor."
@@ -95,12 +117,17 @@ class SpeechInput(private val context: Context) {
         r.startListening(recognizerIntent())
     }
 
+    /** Dinlemeyi bırak; tanıyıcı bir sonraki tur için açık kalır. */
     fun stop() {
+        main.removeCallbacksAndMessages(null)
         releaseHeadsetMic()
-        recognizer?.let {
-            runCatching { it.cancel() }
-            runCatching { it.destroy() }
-        }
+        recognizer?.let { runCatching { it.cancel() } }
+    }
+
+    /** Tamamen kapat (uygulama/servis kapanırken). */
+    fun release() {
+        stop()
+        recognizer?.let { runCatching { it.destroy() } }
         recognizer = null
     }
 
@@ -141,5 +168,9 @@ class SpeechInput(private val context: Context) {
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
     }
 
-    companion object { const val TAG = "Asistan" }
+    companion object {
+        const val TAG = "Asistan"
+        /** 11 = servis bağlantısı koptu, 5 = istemci hatası, 8 = tanıyıcı meşgul */
+        private val RETRYABLE = setOf(11, SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+    }
 }

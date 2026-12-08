@@ -36,10 +36,18 @@ class NotificationReader : NotificationListenerService() {
         val appLabel: String get() = APP_LABELS[pkg] ?: "Mesaj"
     }
 
-    override fun onListenerConnected() { instance = this; Log.i(TAG, "Bildirim dinleyici bağlandı") }
+    override fun onListenerConnected() {
+        instance = this
+        // Uygulama yeniden başladıysa RAM boştur: çubukta hâlâ duran bildirimleri yeniden oku (sesli duyuru yapmadan)
+        val active = runCatching { activeNotifications?.toList() }.getOrNull().orEmpty().sortedBy { it.postTime }
+        active.forEach { runCatching { ingest(it, announce = false) } }
+        Log.i(TAG, "Bildirim dinleyici bağlandı (${active.size} bildirim yeniden okundu)")
+    }
     override fun onListenerDisconnected() { instance = null }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
+    override fun onNotificationPosted(sbn: StatusBarNotification) = ingest(sbn, announce = true)
+
+    private fun ingest(sbn: StatusBarNotification, announce: Boolean) {
         runCatching { recordForSummary(sbn) }
         if (sbn.packageName !in APP_LABELS) return
         val n = sbn.notification
@@ -75,7 +83,7 @@ class NotificationReader : NotificationListenerService() {
         }
         prune()
         // Sürüş modu: yeni mesajı sesli haber ver (yalnızca gerçekten yeni olan son mesaj)
-        recent.peekFirst()?.takeIf { System.currentTimeMillis() - it.time < 15_000 }?.let { m -> onNewMessage?.invoke(m) }
+        if (announce) recent.peekFirst()?.takeIf { System.currentTimeMillis() - it.time < 15_000 }?.let { m -> onNewMessage?.invoke(m) }
     }
 
     /** Bildirim özeti için: başlık + kısa metin (yalnızca RAM, 3 saat / 40 kayıt). Mesaj gövdesi özette okunmaz. */
@@ -147,6 +155,15 @@ class NotificationReader : NotificationListenerService() {
                 // P0-7: kelime sınırlı eşleşme ("ali" → "Kalinli Alper" değil)
                 .filter { m -> f == null || MessageMatch.senderMatches(m.sender, f) }
                 .take(limit).toList()
+        }
+
+        /** Son [withinMs] içinde mesaj atan, bildirimi hâlâ duran ve yanıtlanabilen kişiler (grup hariç), en yenisi önce. */
+        fun freshReplySenders(withinMs: Long = 10 * 60 * 1000): List<String> {
+            val now = System.currentTimeMillis()
+            return recent.asSequence()
+                .filter { !it.isGroup && it.replyAction != null && now - it.time < withinMs }
+                .filter { isActive(it.key) != false }
+                .map { it.sender }.distinct().toList()
         }
 
         /** Bildirim hâlâ duruyor mu? null = bilinmiyor (dinleyici bağlı değil). */

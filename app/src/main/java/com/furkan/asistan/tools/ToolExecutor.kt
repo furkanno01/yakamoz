@@ -425,7 +425,12 @@ class ToolExecutor(private val context: Context) {
     }
 
     private fun prepareWhatsApp(name: String, message: String): Prepared {
-        val (c, err) = singleContact(name)
+        val (c0, err) = singleContact(name)
+        // Aynı adla birden çok kişi varsa: bunlardan yalnızca birinin WhatsApp bildirimi ekranda duruyorsa o kişi kastediliyordur
+        val c = c0 ?: findContacts(name).takeIf { it.size > 1 }
+            ?.filter { whatsAppNotificationOf(it.name) != null }
+            ?.singleOrNull()
+            ?.also { Log.i(TAG, "send_whatsapp: birden çok eşleşme, bildirimi duran kişi seçildi") }
         if (c == null) return Prepared.Fail(err!!)
         // P0-4: WhatsApp yoksa/devre dışıysa "evet"ten sonra ActivityNotFoundException atmasın
         if (context.packageManager.getLaunchIntentForPackage(AssistantAccessibilityService.WHATSAPP_PACKAGE) == null) {
@@ -433,6 +438,15 @@ class ToolExecutor(private val context: Context) {
         }
         val text = message.trim()
         return Prepared.Ready("${c.name} kişisine WhatsApp'tan \"$text\" yazayım mı?") {
+            // Önce arka planda: bu kişinin ekranda duran WhatsApp bildirimi varsa "Yanıtla" ile gönder (WhatsApp açılmaz)
+            val bg = whatsAppNotificationOf(c.name)?.let { m -> NotificationReader.reply(context, m, text) } ?: false
+            Log.i(TAG, "send_whatsapp: arka plan " + if (bg) "gönderildi (bildirimden)" else "yok, WhatsApp açılıyor")
+            if (bg) ToolResult(true, "${c.name} kişisine mesaj gönderildi.") else sendWhatsAppViaScreen(c, text)
+        }
+    }
+
+    private fun sendWhatsAppViaScreen(c: Contact, text: String): ToolResult {
+        return run {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${waNumber(c.number)}?text=${Uri.encode(text)}"))
                 .setPackage(AssistantAccessibilityService.WHATSAPP_PACKAGE)
             start(intent)
@@ -444,6 +458,20 @@ class ToolExecutor(private val context: Context) {
                 else -> ToolResult(false, "WhatsApp'ta Gönder butonunu bulamadım. Mesaj gönderilmedi; ekranda hazır bekliyor olabilir.")
             }
         }
+    }
+
+    /**
+     * Kişinin hâlâ ekranda duran, yanıtlanabilir WhatsApp bildirimi (grup değil).
+     * Yanlış kişiye gitmesin diye bildirimdeki ad rehberdeki adla birebir aynı olmalı.
+     */
+    private fun whatsAppNotificationOf(contactName: String): NotificationReader.Message? {
+        if (!NotificationReader.isEnabled(context)) return null
+        val want = TurkishText.foldForMatch(contactName)
+        val list = NotificationReader.query(null, "whatsapp", limit = 20)
+        val hit = list.firstOrNull { !it.isGroup && it.replyAction != null && TurkishText.foldForMatch(it.sender) == want }
+            ?.takeIf { NotificationReader.isActive(it.key) == true }
+        if (hit == null) Log.i(TAG, "send_whatsapp: '$contactName' için bildirim yok; bildirimdeki adlar=${list.map { it.sender }.distinct()}")
+        return hit
     }
 
     private fun readMessages(from: String?, app: String?): ToolResult {
@@ -467,7 +495,9 @@ class ToolExecutor(private val context: Context) {
         val notFound = ToolResult(false, if (who != null) "$who kişisinden yanıtlanabilir bir mesaj bulamadım." else "Yanıtlanabilir bir mesaj bulamadım.")
         val candidates = NotificationReader.query(who, null, limit = 10).filter { it.replyAction != null }
         // P0-7: grup mesajı (grup adı söylenmediyse) elenir; farklı birden çok kişi varsa tahmin edilmez
-        val m = when (val pick = com.furkan.asistan.integration.MessageMatch.chooseReplyTarget(
+        // Kişi söylenmediyse: bildirimi hâlâ duran en son 1:1 mesaj (onay sorusunda adı okunur)
+        val latest = if (who == null) candidates.firstOrNull { !it.isGroup && NotificationReader.isActive(it.key) != false } else null
+        val m = latest ?: when (val pick = com.furkan.asistan.integration.MessageMatch.chooseReplyTarget(
             candidates, who, { it.sender }, { it.conversation }, { it.isGroup })) {
             is com.furkan.asistan.integration.MessageMatch.Pick.Single -> pick.item
             is com.furkan.asistan.integration.MessageMatch.Pick.Ambiguous ->
@@ -572,19 +602,13 @@ class ToolExecutor(private val context: Context) {
         }
 
         val a11y = AssistantAccessibilityService.isEnabled(context)
-        // Erişilebilirlik açıksa doğrudan ekrandan seç (Spotify'ın arama istekleri güvenilmez; iki yol aynı anda çalışınca karışıyor)
+        // Not: Spotify oturumu ACTION_PLAY_FROM_SEARCH bildiriyor ama tanımadığı uygulamadan gelen
+        // playFromSearch'ü yok sayıyor (5.12.2026 telefonda denendi). Bu yüzden arka plan denemesi kapalı;
+        // erişilebilirlik açıksa doğrudan ekrandan seç (iki yol aynı anda çalışınca karışıyor).
         if (a11y) {
-            c0?.transportControls?.pause() // eski şarkı devam edip "çalıyor" sanılmasın
+            spotifyController()?.transportControls?.pause() // eski şarkı devam edip "çalıyor" sanılmasın
             return playViaScreen(q, before, true)
         }
-        // 0) Spotify açıksa medya oturumundan iste (kısa bekleme)
-        c0?.let { c ->
-            if (c.playbackState?.actions?.and(android.media.session.PlaybackState.ACTION_PLAY_FROM_SEARCH) != 0L) {
-                c.transportControls.playFromSearch(q, android.os.Bundle())
-                if (waitForPlayback(2500, before, wasPlaying)) return okPlaying(q)
-            }
-        }
-
         // 1) Standart "aramadan çal" isteği (Google Asistan'ın kullandığı yol)
         start(Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
             .setPackage(SPOTIFY)
@@ -604,8 +628,26 @@ class ToolExecutor(private val context: Context) {
         return ToolResult(false, "Spotify'da $q aramasını açtım ama otomatik çalamadım. Erişilebilirlik izni açılırsa sonuca kendim dokunabilirim.")
     }
 
+    /**
+     * Ekranı açmadan çalma: Spotify'ın medya oturumuna "ara ve çal" gönderir
+     * (Google Asistan / Android Auto'nun yolu). Spotify kapalıysa oturum yoktur, false döner.
+     */
+    private fun playInBackground(c: android.media.session.MediaController?, q: String, before: String?, wasPlaying: Boolean): Boolean {
+        if (c == null) { Log.i(TAG, "play_music: arka plan yok (Spotify oturumu kapalı)"); return false }
+        val actions = c.playbackState?.actions ?: 0L
+        if (actions and android.media.session.PlaybackState.ACTION_PLAY_FROM_SEARCH == 0L) {
+            Log.i(TAG, "play_music: Spotify aramadan çalmayı desteklemiyor, eylemler=$actions")
+            return false
+        }
+        c.transportControls.playFromSearch(q, android.os.Bundle())
+        val ok = waitForPlayback(3500, before, wasPlaying)
+        Log.i(TAG, "play_music: arka planda çalma " + if (ok) "başarılı (${title(spotifyController())})" else "olmadı")
+        return ok
+    }
+
     /** Arama sonuçlarını aç, ilk uygun sonuca dokun, "Çal"a bas. */
     private fun playViaScreen(q: String, before: String?, wasPlaying: Boolean): ToolResult {
+        if (!ensureUnlocked()) return ToolResult(false, "Şarkıyı seçebilmem için telefonun kilidini açman gerekiyor.")
         start(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("spotify:search:" + android.net.Uri.encode(q))).setPackage(SPOTIFY))
         val r = AssistantAccessibilityService.playOnSpotify(q, { isPlaying(spotifyController()) && title(spotifyController()) != before })
         Log.i(TAG, "play_music: ekrandan çalma sonucu=$r")
@@ -730,7 +772,30 @@ class ToolExecutor(private val context: Context) {
         return ToolResult(true, "$label yol tarifi başlatıldı.")
     }
 
+    /**
+     * Telefon kilitliyse kilit açma istemini gösterir ve açılmasını bekler (en çok 20 sn).
+     * Kilitliyken açılan uygulama kilit ekranının arkasında kalır, erişilebilirlik de dokunamaz.
+     * IO thread'inde çağrılır. true = kilit açık.
+     */
+    private fun ensureUnlocked(): Boolean {
+        val km = context.getSystemService(android.app.KeyguardManager::class.java) ?: return true
+        if (!km.isKeyguardLocked) return true
+        Log.i(TAG, "telefon kilitli: kilit açma istemi gösteriliyor")
+        runCatching {
+            context.startActivity(Intent(context, com.furkan.asistan.launch.UnlockActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        }.onFailure { Log.w(TAG, "kilit açma ekranı açılamadı", it); return false }
+        val end = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < end) {
+            Thread.sleep(300)
+            if (!km.isKeyguardLocked) { Thread.sleep(700); Log.i(TAG, "kilit açıldı, devam"); return true }
+        }
+        Log.i(TAG, "kilit 20 sn içinde açılmadı")
+        return false
+    }
+
     private fun start(intent: Intent) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) ensureUnlocked()
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 

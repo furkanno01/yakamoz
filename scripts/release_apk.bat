@@ -9,6 +9,6 @@ cd /d "%~dp0.."
 echo Release APK derleniyor... (1-3 dk)
 call "%GRADLE%" :app:assembleRelease --console=plain > "%LOG%" 2>&1
 echo CIKIS KODU %ERRORLEVEL% >> "%LOG%"
-if exist app\build\outputs\apk\release\app-release.apk copy /y app\build\outputs\apk\release\app-release.apk "%~dp0..\Yakamoz-0.7.0.apk" >> "%LOG%"
+if exist app\build\outputs\apk\release\app-release.apk copy /y app\build\outputs\apk\release\app-release.apk "%~dp0..\Yakamoz-0.8.0.apk" >> "%LOG%"
 echo Bitti.
 timeout /t 3 >nul

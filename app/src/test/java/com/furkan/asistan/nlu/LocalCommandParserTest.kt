@@ -544,4 +544,48 @@ class LocalCommandParserTest {
         assertEquals(listOf("summarize_notifications"), p.parse("ne bildirim var").calls.map { it.name })
         assertNotEquals(listOf("summarize_notifications"), p.parse("bildirim ayarlarını aç").calls.map { it.name })
     }
+
+    @Test fun kisaCevap() {
+        val fresh = LocalCommandParser(freshSenders = { listOf("Ayşem 🧡") })
+        fun one(p: LocalCommandParser, t: String) = p.parse(t).calls.singleOrNull()
+        // Taze mesaj varken kişisiz "… yaz" son mesaja yanıt
+        assertEquals(ToolCall("reply_message", mapOf("message" to "tamam aşkım")), one(fresh, "tamam aşkım yaz"))
+        assertEquals(ToolCall("reply_message", mapOf("message" to "eve geliyorum")), one(fresh, "eve geliyorum yaz"))
+        // İlk kelime az önce yazan kişiyse alıcı odur
+        assertEquals(ToolCall("reply_message", mapOf("to" to "Ayşem 🧡", "message" to "tamam aşkım")), one(fresh, "ayşeme tamam aşkım yaz"))
+        // Taze mesaj yokken "… yaz" yanıt sayılmaz (Claude'a gider)
+        assertNotEquals("reply_message", p.parse("tamam aşkım yaz").calls.firstOrNull()?.name)
+        // Liste/şiir gibi işler yanıt sayılmaz
+        assertNotEquals("reply_message", one(fresh, "bana bir şiir yaz")?.name)
+        assertEquals("add_to_list", one(fresh, "alışveriş listesine süt yaz")?.name)
+        // Açık "cevap ver" her zaman yanıt
+        assertEquals(ToolCall("reply_message", mapOf("message" to "geliyorum")), one(p, "cevap ver geliyorum"))
+        assertEquals(ToolCall("reply_message", mapOf("message" to "tamam")), one(p, "tamam diye cevap ver"))
+        assertEquals(ToolCall("reply_message", mapOf("to" to "ahmet", "message" to "geliyorum")), one(p, "ahmete cevap ver geliyorum"))
+    }
+
+    @Test fun sozluOnayBicimleri() {
+        for (t in listOf("evet kayıt et", "evet kaydet", "tamamdır", "olur gönder", "evet ekle", "hıhı"))
+            assertEquals(t, true, Assistant.classifyYesNo(t))
+        assertEquals(false, Assistant.classifyYesNo("hayır kaydetme"))
+        assertNull(Assistant.classifyYesNo("evet ama iş yeri olarak kaydet"))
+    }
+
+    @Test fun yanlisDuyulanSesKomutlari() {
+        fun vol(t: String) = p.parse(t).calls.singleOrNull()
+        val v75 = ToolCall("set_volume", mapOf("action" to "set", "level" to 75))
+        for (t in listOf("okul 75 yap", "kaç seviyesine 75 kat", "kesin 75 mi", "75 yap", "sesi 75 yap", "ses seviyesini 75 yap", "sesi 75'e çek"))
+            assertEquals(t, v75, vol(t))
+        // 100'den büyük ya da başka bir şeyin sayısı ses sayılmaz
+        assertNotEquals("set_volume", vol("134 yap")?.name)
+        assertNotEquals("set_volume", vol("parlaklığı 75 yap")?.name)
+        assertNotEquals("set_volume", vol("alarmı 7 yap")?.name)
+    }
+
+    @Test fun sarkisiAc() {
+        assertEquals(ToolCall("play_music", mapOf("query" to "tarkan")), p.parse("tarkan şarkısı aç").calls.singleOrNull())
+        assertEquals(ToolCall("play_music", mapOf("query" to "sezen aksu")), p.parse("sezen aksu şarkılarını aç").calls.singleOrNull())
+        assertNotEquals("play_music", p.parse("kamerayı aç").calls.firstOrNull()?.name)
+        assertNotEquals("play_music", p.parse("wifi aç").calls.firstOrNull()?.name)
+    }
 }

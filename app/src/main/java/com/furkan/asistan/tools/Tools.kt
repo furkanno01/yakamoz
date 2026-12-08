@@ -94,7 +94,7 @@ object ToolCatalog {
         ToolSpec(
             "send_whatsapp_message", "Rehberdeki bir kişiye WhatsApp mesajı gönderir. Kullanıcıdan sesli onay alınır.",
             listOf(
-                ToolParam("contact_name", "string", "Kişinin rehberdeki adı veya kayıtlı takma adı (annem, eşim…)"),
+                ToolParam("contact_name", "string", "Kişinin adı, kullanıcının söylediği gibi: yalnızca hâl ekini at, iyelik ekini SİLME (\"Ayşeme\" → \"Ayşem\", \"anneme\" → \"annem\", \"Ahmet'e\" → \"Ahmet\"). Rehberde öyle kayıtlı olabilir."),
                 ToolParam("message", "string", "Gönderilecek mesaj metni, kullanıcının söylediği gibi"),
             ),
             risk = RiskLevel.CONFIRM,
