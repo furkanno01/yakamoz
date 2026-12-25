@@ -137,15 +137,21 @@ class AssistantAccessibilityService : AccessibilityService() {
      * Spotify arama sonuçlarında sorguya uyan ilk sonuca dokunur; açılan sayfada "Çal" düğmesine basar.
      * Çalmaya başladığını medya oturumundan anlar (isPlaying).
      */
-    private class SpotifyPlayTask(val query: String, val isPlaying: () -> Boolean, deadline: Long) :
+    private class SpotifyPlayTask(val query: String, val canVerify: Boolean, val isPlaying: () -> Boolean, deadline: Long) :
         Task(SPOTIFY_PACKAGE, deadline, backWhenDone = false) {
         private var step = 0
         private var lastClick = 0L
         private val started = System.currentTimeMillis()
         private var loggedScreen = false
+        /** Eski şarkının durduğu görüldü mü: bundan sonra "çalıyor" = bizim başlattığımız (aynı şarkı yeniden istense bile) */
+        private var sawStopped = false
 
         override fun attempt(root: AccessibilityNodeInfo): Result? {
-            if (step > 0 && isPlaying()) { Log.i(TAG, "spotify: çalıyor (adım $step)"); return Result.DONE }
+            val playing = isPlaying()
+            if (!playing) sawStopped = true
+            if (step > 0 && playing && (sawStopped || System.currentTimeMillis() - lastClick > 2500)) { Log.i(TAG, "spotify: çalıyor (adım $step)"); return Result.DONE }
+            // Bildirim erişimi yoksa çaldığı doğrulanamaz: "Çal"a basıldıysa yeterli
+            if (!canVerify && step == 2 && System.currentTimeMillis() - lastClick > 800) return Result.DONE
             if (System.currentTimeMillis() - lastClick < 1200) return null
             val q = fold(query)
             val texts = collect(root) { n -> !n.isEditable && !n.text.isNullOrBlank() }
@@ -175,7 +181,11 @@ class AssistantAccessibilityService : AccessibilityService() {
                 return null
             }
             // Sayfadaki çal düğmesi (sanatçı / albüm / çalma listesi sayfası)
+            // Alttaki mini oynatıcının "Çal"ı ESKİ şarkıyı başlatır; ekranın alt bölümü hariç tutulur
+            val screen = android.graphics.Rect().also { root.getBoundsInScreen(it) }
+            val limit = screen.top + screen.height() * 78 / 100
             val play = collect(root) { n ->
+                if (android.graphics.Rect().also { n.getBoundsInScreen(it) }.centerY() > limit) return@collect false
                 val d = fold(n.contentDescription?.toString() ?: "")
                 d == "cal" || d == "play" || d == "oynat" || d.startsWith("cal ") || d.endsWith(" cal") || d.startsWith("play ")
             }.mapNotNull { if (it.isClickable) it else clickableAncestor(it) }.firstOrNull()
@@ -255,8 +265,8 @@ class AssistantAccessibilityService : AccessibilityService() {
         fun sendWhatsApp(expectedText: String, timeoutMs: Long = 8000) =
             run(timeoutMs) { WhatsAppSendTask(expectedText, it) }
 
-        fun playOnSpotify(query: String, isPlaying: () -> Boolean, timeoutMs: Long = 10000) =
-            run(timeoutMs) { SpotifyPlayTask(query, isPlaying, it) }
+        fun playOnSpotify(query: String, canVerify: Boolean = true, timeoutMs: Long = 12000, isPlaying: () -> Boolean) =
+            run(timeoutMs) { SpotifyPlayTask(query, canVerify, isPlaying, it) }
 
         private fun run(timeoutMs: Long, make: (Long) -> Task): Result {
             val svc = instance ?: return Result.NOT_ENABLED

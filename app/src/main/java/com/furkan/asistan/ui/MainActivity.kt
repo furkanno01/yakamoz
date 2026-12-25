@@ -60,7 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -81,6 +81,7 @@ import com.furkan.asistan.conversation.ChatMessage
 import com.furkan.asistan.conversation.Phase
 import com.furkan.asistan.service.AssistantService
 import com.furkan.asistan.ui.components.Banner
+import com.furkan.asistan.ui.components.ChoiceCard
 import com.furkan.asistan.ui.components.ConfirmCard
 import com.furkan.asistan.ui.components.IconChip
 import com.furkan.asistan.ui.components.HelpCard
@@ -112,8 +113,11 @@ class MainActivity : ComponentActivity() {
         vm.onAppForeground()
     }
 
+    override fun onStart() { super.onStart(); FloatingOrb.visible.value = true }
+
     override fun onStop() {
         super.onStop()
+        FloatingOrb.visible.value = false
         vm.onAppBackground()
     }
 
@@ -228,6 +232,7 @@ fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> U
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if (ok) vm.onPhotoTaken(photoUri) }
     val thumb by vm.photoThumb.collectAsState()
 
+    val level = remember { { vm.level.value } }
     val listening = state.phase == Phase.LISTENING
     // Dinleme ekranı açılınca klavye kapansın (yazı kutusu odakta kalıyordu)
     LaunchedEffect(listening) { if (listening) { focusManager.clearFocus(force = true); keyboard?.hide() } }
@@ -244,7 +249,7 @@ fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> U
                 if (chatMode) {
                     IconChip(R.drawable.ic_back, "Ana ekran", { vm.showChat.value = false })
                     Spacer(Modifier.size(10.dp))
-                    Orb(orbMode(state.phase), state.level, 40.dp, glow = false)
+                    Orb(orbMode(state.phase), level, 40.dp, glow = false)
                     Column(Modifier.padding(start = 8.dp).weight(1f)) {
                         Text("Yakamoz", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = G.Text)
                         Text(phaseText(state.phase), fontSize = 12.sp, color = G.Mint)
@@ -269,6 +274,10 @@ fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> U
                 state.s.lowStorageMb?.let { Banner("Telefonda $it MB boş alan kaldı; uygulama kararsız çalışabilir.") }
                 if (state.s.apiKeyMasked == "girilmedi" && state.s.groqKeyMasked == "girilmedi" && state.s.claudeKeyMasked == "girilmedi")
                     Banner("Yapay zekâ anahtarı yok: sadece temel komutlar çalışır.", action = "Ayarlar", onAction = onSettings)
+                if (state.s.accessibilityLost) Banner("Erişilebilirlik izni kapanmış: Spotify, WhatsApp ve alarm kapatma çalışmaz.", action = "Aç", onAction = {
+                    runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    vm.dismissAccessibilityWarning()
+                })
                 permissionNote?.let { note ->
                     if (permanentlyDenied && missing().isNotEmpty()) Banner(note, action = "İzin ver", onAction = {
                         ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
@@ -278,7 +287,7 @@ fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> U
             }
 
             if (!chatMode) {
-                HomeIdle(Modifier.weight(1f), state.level, state.s.userName, if (state.s.wakeEnabled) state.s.wakePhrase else "",
+                HomeIdle(Modifier.weight(1f), level, state.s.userName, if (state.s.wakeEnabled) state.s.wakePhrase else "",
                     onRoutine = { vm.submitText("günaydın") },
                     onMusic = { vm.submitText("spotify müzik başlat") },
                     onListen = { mic() }, onHelp = { vm.submitText("neler yapabilirsin") })
@@ -312,7 +321,7 @@ fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> U
 
         // Dinleme ekranı (tam ekran)
         AnimatedVisibility(listening, enter = fadeIn(tween(250)), exit = fadeOut(tween(250))) {
-            ListeningOverlay(state.partial, state.level, onStop = { vm.onMicClick() })
+            ListeningOverlay(state.partial, level, onStop = { vm.onMicClick() })
         }
     }
 }
@@ -332,7 +341,7 @@ private fun phaseText(p: Phase) = when (p) {
 }
 
 @Composable
-private fun HomeIdle(modifier: Modifier, level: Float, name: String, wakePhrase: String, onRoutine: () -> Unit, onMusic: () -> Unit, onListen: () -> Unit, onHelp: () -> Unit) {
+private fun HomeIdle(modifier: Modifier, level: () -> Float, name: String, wakePhrase: String, onRoutine: () -> Unit, onMusic: () -> Unit, onListen: () -> Unit, onHelp: () -> Unit) {
     val rise = remember { Animatable(0f) }
     LaunchedEffect(Unit) { rise.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
     val date = remember { SimpleDateFormat("EEEE, d MMMM", Locale.forLanguageTag("tr-TR")).format(Date()).replaceFirstChar { it.titlecase() } }
@@ -367,15 +376,17 @@ private fun HomeIdle(modifier: Modifier, level: Float, name: String, wakePhrase:
 @Composable
 private fun ChatList(messages: List<ChatMessage>, modifier: Modifier, onPause: () -> Unit, onTry: (String) -> Unit) {
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
+    val lastId = messages.lastOrNull()?.id
+    LaunchedEffect(lastId) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
     LazyColumn(modifier.fillMaxWidth(), state = listState, verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
-        items(messages) { m ->
+        items(messages, key = { it.id }) { m ->
             Box(Modifier.animateItem()) {
                 when {
                     m.fromUser -> UserBubble(m.text)
                     m.card?.get("type") == "weather" -> WeatherCard(m.card, m.source)
-                    m.card?.get("type") == "music" -> MusicCard(m.card, m.source, onPause)
+                    m.card?.get("type") == "music" -> MusicCard(m.card, m.source, live = m.id == lastId, onPause)
+                    m.card?.get("type") == "choice" -> ChoiceCard(m.text, m.card["options"].orEmpty().split("\n"), live = m.id == lastId, m.source, onTry)
                     m.card?.get("type") == "help" -> HelpCard(onTry)
                     else -> ReplyCard(m.text, m.source, m.source == "hata")
                 }
@@ -390,7 +401,7 @@ private fun InputBar(value: String, onChange: (String) -> Unit, onSend: () -> Un
     val label = when { typing -> "Gönder"; active -> "Durdur"; else -> "Konuş" }
     val icon = when { typing -> R.drawable.ic_send; active -> R.drawable.ic_stop; else -> R.drawable.ic_mic }
     val tr = rememberInfiniteTransition(label = "glow")
-    val g by tr.animateFloat(14f, 26f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "g")
+    val g = tr.animateFloat(0.35f, 1f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "g")
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(28.dp)).background(G.Surface).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
@@ -407,7 +418,11 @@ private fun InputBar(value: String, onChange: (String) -> Unit, onSend: () -> Un
                 modifier = Modifier.size(34.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "Fotoğrafla sor", onClick = onCamera).padding(5.dp))
         }
         Box(
-            Modifier.size(72.dp).shadow(g.dp, RoundedCornerShape(26.dp), ambientColor = G.Violet, spotColor = G.Blue)
+            Modifier.size(72.dp)
+                // Parıltı yalnızca çizimde değişir; eskiden her karede bütün giriş çubuğu yeniden oluşturuluyordu
+                .drawBehind {
+                    drawCircle(Brush.radialGradient(listOf(G.Violet.copy(alpha = 0.55f * g.value), Color.Transparent), radius = size.minDimension * 0.82f), size.minDimension * 0.82f)
+                }
                 .clip(RoundedCornerShape(26.dp))
                 .background(
                     when {
@@ -428,7 +443,7 @@ private fun InputBar(value: String, onChange: (String) -> Unit, onSend: () -> Un
 }
 
 @Composable
-private fun ListeningOverlay(partial: String, level: Float, onStop: () -> Unit) {
+private fun ListeningOverlay(partial: String, level: () -> Float, onStop: () -> Unit) {
     Box(
         Modifier.fillMaxSize()
             .background(Brush.radialGradient(listOf(Color(0xFF1B1A3A), G.Bg), radius = 1400f))

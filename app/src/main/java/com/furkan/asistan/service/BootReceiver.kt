@@ -15,7 +15,8 @@ import com.furkan.asistan.settings.AppSettings
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        // Güncellemeden sonra da kurulu hatırlatmalar silinir; yeniden kur
         com.furkan.asistan.productivity.Reminders.rescheduleAll(context)
         if (!AppSettings(context).wakeEnabled) return
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -29,7 +30,8 @@ class BootReceiver : BroadcastReceiver() {
             Notification.Builder(context, CHANNEL)
                 .setSmallIcon(com.furkan.asistan.R.drawable.ic_stat_asistan)
                 .setContentTitle("Yakamoz'u başlat")
-                .setContentText("Telefon yeniden başladı. Uyandırma kelimesini açmak için dokun.")
+                .setContentText(if (intent.action == Intent.ACTION_BOOT_COMPLETED) "Telefon yeniden başladı. Uyandırma kelimesini açmak için dokun."
+                    else "Yakamoz güncellendi. Uyandırma kelimesini açmak için dokun.")
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .build()

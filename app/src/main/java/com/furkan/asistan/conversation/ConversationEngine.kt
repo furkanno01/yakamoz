@@ -22,7 +22,11 @@ import kotlinx.coroutines.withContext
 
 enum class Phase { IDLE, LISTENING, THINKING, SPEAKING }
 
-data class ChatMessage(val fromUser: Boolean, val text: String, val source: String = "", val card: Map<String, String>? = null)
+data class ChatMessage(
+    val fromUser: Boolean, val text: String, val source: String = "", val card: Map<String, String>? = null,
+    /** Listede kararlı kimlik (kaydırma/animasyon için) */
+    val id: Long = ids.incrementAndGet(),
+) { private companion object { val ids = java.util.concurrent.atomic.AtomicLong() } }
 
 data class ConversationState(
     val phase: Phase = Phase.IDLE,
@@ -31,8 +35,6 @@ data class ConversationState(
     val messages: List<ChatMessage> = emptyList(),
     /** Karar 1: ekranda Gönder/İptal kartı için bekleyen onay sorusu */
     val pendingQuestion: String? = null,
-    /** Mikrofon seviyesi 0..1 (küre dalgası) */
-    val level: Float = 0f,
     /** Kamerayla sor: bir sonraki soruya eklenecek fotoğraf var mı */
     val hasImage: Boolean = false,
 )
@@ -52,6 +54,10 @@ class ConversationEngine(
     private val main = Handler(Looper.getMainLooper())
     private val speech = SpeechInput(context)
     private var speaker = Speaker(context, settings.ttsEngine)
+    private val focus = AudioFocus(context)
+
+    /** Mikrofon seviyesi 0..1 (küre dalgası). Saniyede ~20 kez değişir; bütün ekranı yeniden çizdirmesin diye ayrı akış. */
+    val level = MutableStateFlow(0f)
 
     private val history = HistoryLog(context) { settings.historyDays }
     private val _state = MutableStateFlow(ConversationState())
@@ -59,6 +65,7 @@ class ConversationEngine(
     private val crashGuard = CoroutineExceptionHandler { _, e ->
         Log.e(TAG, "beklenmeyen hata", e)
         _state.update { it.copy(phase = Phase.IDLE, sessionActive = false, partial = "") }
+        focus.release()
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + crashGuard)
 
@@ -67,7 +74,7 @@ class ConversationEngine(
         scope.launch {
             history.prune() // Karar 3: eski kayıtları açılışta temizle
             val recent = withContext(Dispatchers.IO) { history.loadRecent() }
-            _state.update { it.copy(messages = recent + it.messages) }
+            _state.update { it.copy(messages = (recent + it.messages).takeLast(MAX_MESSAGES)) }
         }
     }
     val state: StateFlow<ConversationState> = _state
@@ -75,56 +82,79 @@ class ConversationEngine(
     /** Mikrofonu kullanıyor muyuz? Wake word servisi buna bakarak kendi kaydını durdurur. */
     val isBusy: Boolean get() = _state.value.sessionActive || _state.value.phase != Phase.IDLE
 
+    /**
+     * Tur sayacı: her yeni istek, durdurma ya da oturum başlangıcı bunu artırır. Eski turun geç gelen cevabı
+     * ekranda görünür ama okunmaz, mikrofonu açmaz ve yeni turun durumunu bozmaz.
+     */
+    private var turn = 0
+
     fun toggleSession() {
         if (_state.value.sessionActive) endSession(say = null) else startSession(greet = false)
     }
 
-    /** greet=true: uyandırma kelimesiyle başladı, önce "Dinliyorum." der. */
+    /** greet=true: uyandırma kelimesiyle başladı; mikrofonun el değiştirmesi için çok kısa beklenir, hazır olunca işaret sesi çalar. */
     fun startSession(greet: Boolean) {
         if (_state.value.sessionActive) return
         if (!speech.isAvailable) { addAssistant("Bu telefonda ses tanıma servisi bulunamadı.", "hata"); return }
-        assistant.resetContext()
-        _state.update { it.copy(sessionActive = true) }
-        if (greet) {
-            _state.update { it.copy(phase = Phase.SPEAKING) }
-            speakThen("Dinliyorum.") { if (_state.value.sessionActive) listen() }
-        } else listen()
+        val my = ++turn
+        speaker.stop()
+        assistant.onSessionStart()
+        _state.update { it.copy(sessionActive = true, phase = Phase.LISTENING, partial = "") }
+        if (greet || settings.wakeEnabled) main.postDelayed({ if (my == turn) listen() }, 150) else listen()
     }
 
     fun submitText(text: String) {
         if (text.isBlank()) return
+        ++turn
         speech.stop(); speaker.stop()
-        _state.update { it.copy(sessionActive = false) }
+        _state.update { it.copy(sessionActive = false, partial = "") }
         handleUtterance(text.trim(), continueListening = false)
     }
 
     fun endSession(say: String?) {
+        val my = ++turn
         speech.stop()
+        level.value = 0f
         _state.update { it.copy(sessionActive = false, partial = "") }
         if (say != null) {
             addAssistant(say, "yerel")
             _state.update { it.copy(phase = Phase.SPEAKING) }
-            speakThen(say) { _state.update { it.copy(phase = Phase.IDLE) } }
+            speakThen(say) { if (my == turn) idle() }
         } else {
             speaker.stop()
-            _state.update { it.copy(phase = Phase.IDLE) }
+            idle()
         }
     }
 
-    private fun listen() {
+    private fun idle() {
+        level.value = 0f
+        _state.update { it.copy(phase = Phase.IDLE, sessionActive = false) }
+        focus.release()
+    }
+
+    private fun listen(retry: Boolean = false) {
+        val my = turn
         _state.update { it.copy(phase = Phase.LISTENING, partial = "") }
+        focus.request()
+        // Kullanıcı konuşurken yapay zekâ bağlantısı hazırlanır; cevap daha çabuk gelir
+        scope.launch(Dispatchers.IO) { runCatching { assistant.warmUp() } }
         speech.start(object : SpeechInput.Listener {
             override fun onReady() {}
-            override fun onPartial(text: String) = _state.update { it.copy(partial = text) }
+            override fun onPartial(text: String) { if (my == turn) _state.update { it.copy(partial = text) } }
             override fun onLevel(db: Float) {
                 val v = ((db + 2f) / 12f).coerceIn(0f, 1f)
-                _state.update { it.copy(level = it.level * 0.5f + v * 0.5f) }
+                level.value = level.value * 0.5f + v * 0.5f
             }
             override fun onFinal(text: String) {
+                if (my != turn) return
+                level.value = 0f
                 _state.update { it.copy(partial = "") }
                 handleUtterance(text, continueListening = true)
             }
             override fun onError(message: String, silence: Boolean) {
+                if (my != turn) return
+                // Onay / seçim beklerken ilk sessizlikte vazgeçme, bir kez daha dinle
+                if (silence && !retry && assistant.awaitingAnswer) { listen(retry = true); return }
                 if (!silence) addAssistant(message, "hata")
                 endSession(say = null)
             }
@@ -139,50 +169,53 @@ class ConversationEngine(
         _state.update { it.copy(hasImage = jpeg != null) }
     }
 
+    private fun addUser(text: String) {
+        val m = ChatMessage(true, text)
+        history.append(m); addMessage(m)
+    }
+
+    private fun addMessage(m: ChatMessage) = _state.update { it.copy(messages = (it.messages + m).takeLast(MAX_MESSAGES)) }
+
     private fun handleUtterance(text: String, continueListening: Boolean) {
         val image = pendingImage
         if (image != null) {
             pendingImage = null
             _state.update { it.copy(hasImage = false) }
-            ChatMessage(true, "📷 $text").let { m -> history.append(m); _state.update { it.copy(messages = it.messages + m) } }
-            _state.update { it.copy(phase = Phase.THINKING) }
-            scope.launch {
-                val reply = withContext(assistantDispatcher) {
-                    runCatching { assistant.handleImage(text, image) }.getOrElse { e -> Log.e(TAG, "fotoğraf hatası", e); Assistant.Reply("Fotoğrafı inceleyemedim.", "hata") }
-                }
-                addAssistant(reply.text, reply.source, reply.sensitive, reply.card)
-                _state.update { it.copy(phase = Phase.SPEAKING) }
-                speakThen(reply.text) {
-                    if (continueListening && _state.value.sessionActive) listen() else _state.update { it.copy(phase = Phase.IDLE) }
-                }
-            }
+            addUser("📷 $text")
+            runTurn(continueListening, "Fotoğrafı inceleyemedim.") { assistant.handleImage(text, image) }
             return
         }
-        ChatMessage(true, text).let { m -> history.append(m); _state.update { it.copy(messages = it.messages + m) } }
-        val normalized = TurkishText.normalize(text)
+        addUser(text)
+        val normalized = TurkishText.normalize(text).trim().trimEnd('.', '!', '?')
         var command = text
-        if (!assistant.awaitingConfirmation && normalized in STOP_PHRASES) {
+        // Onay ya da seçim beklerken "tamam" / "iptal" cevaptır; oturumu kapatma
+        if (!assistant.awaitingAnswer && normalized in STOP_PHRASES) {
             // P2-5: müzik çalarken "dur" oturumu kapatmak yerine müziği durdursun
             if (normalized in PAUSE_WORDS && isMediaPlaying()) command = "durdur"
-            // Onay beklerken "tamam" = evet; oturumu kapatma
             else { endSession("Görüşürüz."); return }
         }
+        runTurn(continueListening, "Bir hata oldu, tekrar dener misin?") { assistant.handle(command) }
+    }
 
+    /** Bir isteği çalıştırır, cevabı gösterir ve okur; gerekiyorsa dinlemeye devam eder. */
+    private fun runTurn(continueListening: Boolean, failText: String, work: () -> Assistant.Reply) {
+        val my = ++turn
         _state.update { it.copy(phase = Phase.THINKING) }
         scope.launch {
             val reply = withContext(assistantDispatcher) {
-                // P0-4: handle içindeki beklenmeyen hata çökme değil, sesli hata mesajı olsun
-                runCatching { assistant.handle(command) }.getOrElse { e ->
-                    Log.e(TAG, "asistan hatası", e)
-                    Assistant.Reply("Bir hata oldu, tekrar dener misin?", "hata")
-                }
+                // P0-4: beklenmeyen hata çökme değil, sesli hata mesajı olsun
+                runCatching(work).getOrElse { e -> Log.e(TAG, "asistan hatası", e); Assistant.Reply(failText, "hata") }
             }
             addAssistant(reply.text, reply.source, reply.sensitive, reply.card)
             refreshPending()
+            if (my != turn) return@launch // kullanıcı bu arada durdurdu ya da yeni bir şey söyledi
             _state.update { it.copy(phase = Phase.SPEAKING) }
+            focus.request()
             speakThen(reply.text) {
-                if (continueListening && _state.value.sessionActive) listen()
-                else _state.update { it.copy(phase = Phase.IDLE) }
+                if (my != turn) return@speakThen
+                if (assistant.awaitingConfirmation) { assistant.restartConfirmationTimer(); refreshPending() }
+                // Arama, müzik, navigasyon başladıysa mikrofon açılmaz (şarkı sözü komut sanılıyordu)
+                if (continueListening && _state.value.sessionActive && !reply.handsOff) listen() else idle()
             }
         }
     }
@@ -207,17 +240,8 @@ class ConversationEngine(
     /** Olay rutini (kulaklık/şarj/araba): sohbet görünür, cevap sesli okunur. */
     fun runAutomatic(label: String, command: String) {
         if (isBusy) return
-        ChatMessage(true, label).let { m -> history.append(m); _state.update { it.copy(messages = it.messages + m) } }
-        _state.update { it.copy(phase = Phase.THINKING) }
-        scope.launch {
-            val reply = withContext(assistantDispatcher) {
-                runCatching { assistant.handle(command) }.getOrElse { e -> Log.e(TAG, "olay rutini hatası", e); Assistant.Reply("Rutini çalıştırırken bir sorun oldu.", "hata") }
-            }
-            addAssistant(reply.text, reply.source, reply.sensitive, reply.card)
-            refreshPending()
-            _state.update { it.copy(phase = Phase.SPEAKING) }
-            speakThen(reply.text) { _state.update { it.copy(phase = Phase.IDLE) } }
-        }
+        addUser(label)
+        runTurn(continueListening = false, "Rutini çalıştırırken bir sorun oldu.") { assistant.handle(command) }
     }
 
     /**
@@ -226,16 +250,22 @@ class ConversationEngine(
      */
     fun offer(question: String, run: () -> com.furkan.asistan.tools.ToolResult) {
         if (isBusy) return
+        val my = ++turn
         assistant.offer(question, run)
         addAssistant(question, "yerel", sensitive = true)
         refreshPending()
         _state.update { it.copy(sessionActive = true, phase = Phase.SPEAKING) }
-        speakThen(question) { if (_state.value.sessionActive && speech.isAvailable) listen() else _state.update { it.copy(phase = Phase.IDLE, sessionActive = false) } }
+        focus.request()
+        speakThen(question) {
+            if (my != turn) return@speakThen
+            assistant.restartConfirmationTimer(); refreshPending()
+            if (_state.value.sessionActive && speech.isAvailable) listen() else idle()
+        }
     }
 
     /** Ekransız/sessiz istek (Android Auto sohbeti): cevap TTS ile okunmaz, onResult'a verilir. */
     fun handleExternal(text: String, onResult: (String) -> Unit) {
-        ChatMessage(true, "🚗 $text").let { m -> history.append(m); _state.update { it.copy(messages = it.messages + m) } }
+        addUser("🚗 $text")
         scope.launch {
             val reply = withContext(assistantDispatcher) {
                 runCatching { assistant.handle(text) }.getOrElse { e -> Log.e(TAG, "araba isteği hatası", e); Assistant.Reply("Bir hata oldu, tekrar dener misin?", "hata") }
@@ -277,7 +307,7 @@ class ConversationEngine(
         val m = ChatMessage(false, text, source, card)
         // P1-22: okunan mesaj içerikleri diskteki geçmişe yazılmaz (ekranda görünür)
         history.append(if (sensitive) m.copy(text = "[mesaj içeriği kaydedilmedi]") else m)
-        _state.update { it.copy(messages = it.messages + m) }
+        addMessage(m)
     }
 
     fun clearChat() {
@@ -290,12 +320,13 @@ class ConversationEngine(
         speaker = Speaker(context, settings.ttsEngine)
     }
 
-    fun testVoice() = speaker.speak(com.furkan.asistan.nlu.SmallTalk.withName("Merhaba {ad}, ben Yakamoz. Sesim böyle.", com.furkan.asistan.AppContainer.settings.userName))
+    fun testVoice() { speaker.retryNow(); speaker.speak(com.furkan.asistan.nlu.SmallTalk.withName("Merhaba {ad}, ben Yakamoz. Sesim böyle.", settings.userName)) }
 
     fun checkSpeechSupport(onResult: (String) -> Unit) = speech.checkTurkishSupport(onResult)
 
     companion object {
         private const val TAG = "Asistan"
+        private const val MAX_MESSAGES = 200
         private val PAUSE_WORDS = setOf("dur", "durdur")
         private val STOP_PHRASES = setOf(
             "tamam", "tamam teşekkürler", "teşekkürler", "teşekkür ederim", "sağ ol", "sağol",

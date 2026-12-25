@@ -10,9 +10,18 @@ data class ToolCall(val name: String, val args: Map<String, Any?> = emptyMap())
 
 /** code: P1-6 — NOT_FOUND ise (isim çözülemedi) yerel sonuç yerine Gemini'ye sorulabilir. */
 /** card: arayüzde zengin kart için yapılandırılmış veri (hava, müzik); sesli cevap message'dır. */
-data class ToolResult(val success: Boolean, val message: String, val code: Code = Code.OK, val card: Map<String, String>? = null) {
+/**
+ * choices: aynı ada uyan kişiler; kullanıcı bir sonraki cümlede birini seçer ("ikincisi", "kaplan olan").
+ * ask: eksik bilgi sorusu ("Ev adresini söyle"); bir sonraki cümle cevap sayılır ve run çalışır.
+ */
+data class ToolResult(
+    val success: Boolean, val message: String, val code: Code = Code.OK, val card: Map<String, String>? = null,
+    val choices: List<String>? = null, val ask: Ask? = null,
+) {
     enum class Code { OK, NOT_FOUND, NEEDS_PERMISSION, FAILED }
 }
+
+class Ask(val handsOff: Boolean = false, val run: (String) -> ToolResult)
 
 /** RiskLevel.CONFIRM araçlar önce hazırlanır, kullanıcı "evet" derse çalıştırılır (SECURITY.md §2). */
 sealed class Prepared {
@@ -150,8 +159,10 @@ object ToolCatalog {
                 ToolParam("text", "string", "Neyin hatırlatılacağı, kısa (örn. 'ilacını iç')"),
                 ToolParam("at", "string", "Yerel tarih-saat, biçim YYYY-MM-DDTHH:MM", required = false),
                 ToolParam("in_minutes", "integer", "Şu andan kaç dakika sonra", required = false),
+                ToolParam("repeat", "string", "Tekrar: daily (her gün), weekdays (hafta içi), weekly (her hafta aynı gün); tek seferlikse boş", required = false, enumValues = listOf("daily", "weekdays", "weekly")),
             )
         ),
+        ToolSpec("undo_last", "Asistanın yaptığı son işlemi geri alır (liste, not, hatırlatma, ses, parlaklık, hafıza).", emptyList()),
         ToolSpec("list_reminders", "Kurulu hatırlatmaları sayar ve okur.", emptyList()),
         ToolSpec(
             "cancel_reminder", "Bir hatırlatmayı iptal eder. Metin verilmezse sıradaki hatırlatma.",

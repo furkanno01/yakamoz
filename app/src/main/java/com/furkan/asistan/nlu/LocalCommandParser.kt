@@ -4,7 +4,11 @@ import com.furkan.asistan.tools.ToolCall
 import java.util.Locale
 
 /** Unicode-aware regex: Türkçe harfler (ç, ş, ı...) \\b ve \\w için kelime harfi sayılır. */
-internal fun rx(pattern: String): Regex = Regex(if (UNICODE_FLAG_SUPPORTED) "(?U)$pattern" else pattern)
+internal fun rx(pattern: String): Regex =
+    RX_CACHE[pattern] ?: Regex(if (UNICODE_FLAG_SUPPORTED) "(?U)$pattern" else pattern).also { RX_CACHE[pattern] = it }
+
+/** Derlenmiş kalıplar saklanır: eskiden her cümlede 150+ kalıp yeniden derleniyordu. */
+private val RX_CACHE = java.util.concurrent.ConcurrentHashMap<String, Regex>()
 
 /**
  * JVM'de \w varsayılan olarak sadece ASCII'dir, (?U) gerekir.
@@ -54,6 +58,9 @@ class LocalCommandParser(
             .filter { it.isNotEmpty() }
 
     private fun parseWhole(s: String): ToolCall? {
+        if (rx("^(?:bunu |şunu |onu |son (?:işlemi|yaptığını|yaptığın şeyi) |yaptığını |az önceki(?:ni| işlemi)? )?geri al(?:ır mısın|sana)?$").matches(s)) return ToolCall("undo_last")
+        parsePlace(s)?.let { return it }
+        parseRepeating(s)?.let { return it }
         // ---- listeler ----
         rx("^(.+?) listesine (.+?) (?:ekle|ekler misin|yaz|kaydet)$").find(s)?.let {
             return ToolCall("add_to_list", mapOf("list" to it.groupValues[1], "items" to it.groupValues[2]))
@@ -64,6 +71,9 @@ class LocalCommandParser(
         rx("^(.+?) (?:listemi|listesini) (?:oku|söyle)$|^(.+?) (?:listemde|listesinde) ne(?:ler)? var$").find(s)?.let {
             val name = it.groupValues[1].ifEmpty { it.groupValues[2] }
             return ToolCall("read_list", mapOf("list" to name))
+        }
+        rx("^(?:(.+?) (?:listemi|listesini|listesinin tamamını)|(?:bütün )?listemi) (?:sil|temizle|boşalt)$").find(s)?.let {
+            return ToolCall("clear_list", mapOf("list" to it.groupValues[1].ifEmpty { "alışveriş" }))
         }
         if (rx("^listelerim(?:i oku|i söyle)?$").matches(s)) return ToolCall("read_list")
         // P1-10: "listeme süt ekle", "alışverişe süt ekle", "süt ekle alışveriş listesine"
@@ -87,6 +97,11 @@ class LocalCommandParser(
         }
         rx("^(.+?) (?:diye )?not (?:al|et|tut)$").find(s)?.let { return ToolCall("add_note", mapOf("text" to it.groupValues[1])) }
         // ---- kişisel hafıza ----
+        // "annem rehberdeki Ayşe", "eşim rehberde Deniz diye kayıtlı"
+        rx("^(?:benim )?(\\S+(?: \\S+)?) rehberde(?:ki)? (.+?)(?: kişisi)?(?: (?:diye|olarak) kayıtlı)?$").find(s)?.let {
+            if (!rx("\\b(?:ara|yaz|oku|bul|var|kim|kaç|sil|ekle)\\b|\\b(?:mı|mi|mu|mü)\\b").containsMatchIn(it.groupValues[2]))
+                return ToolCall("set_contact_alias", mapOf("alias" to it.groupValues[1], "contact_name" to it.groupValues[2]))
+        }
         rx("^(?:bunu hatırla|bunu aklında tut|unutma):? (.+)$").find(s)?.let { return ToolCall("remember_fact", mapOf("fact" to it.groupValues[1])) }
         rx("^(.+?) (?:olduğunu |bunu |şunu )?(?:hatırla|aklında tut)$").find(s)?.let { return ToolCall("remember_fact", mapOf("fact" to it.groupValues[1])) }
         if (rx("^(?:benim hakkımda )?ne(?:leri)? (?:hatırlıyorsun|biliyorsun)$|^hafızanda ne(?:ler)? var$|^hafızanı oku$").matches(s)) return ToolCall("list_memory")
@@ -122,6 +137,40 @@ class LocalCommandParser(
             return if (t == null) ToolCall("cancel_reminder") else ToolCall("cancel_reminder", mapOf("text" to t))
         }
         return null
+    }
+
+    /** "evim Çınar Mahallesi Gül Sokak'ta", "ev adresimi … olarak kaydet" → set_place (telefonda, soru sormadan) */
+    private fun parsePlace(s: String): ToolCall? {
+        val m = rx("^(?:benim )?(evimin adresi(?:ni)?|ev adresim(?:i)?|evim|ev|iş yerimin adresi(?:ni)?|iş adresim(?:i)?|iş yerim|işyerim|iş) (.+)$").find(s) ?: return null
+        val key = m.groupValues[1]
+        var body = m.groupValues[2]
+        val explicit = rx(" olarak (?:kaydet|kaydeder misin|kayıt et|ayarla)$").containsMatchIn(body)
+        body = body.replace(rx("(?: olarak)? (?:kaydet|kaydeder misin|kayıt et|ayarla)$"), "").replace(rx("'(?:da|de|ta|te)$"), "").trim()
+        val looksAddress = ADDRESS_WORDS.containsMatchIn(body)
+        if (!looksAddress && !(explicit && (key.contains("adres") || key == "evim" || key == "iş yerim"))) return null
+        if (body.length < 4 || rx("^(?:nerede|nasıl|ne|kaç|hangi)\\b|\\b(?:hatırlat|ekle|ara|git)$").containsMatchIn(body)) return null
+        body = body.replace(rx("(sokak|cadde|mahalle|bulvar)(?:ta|da|de|te)$"), "$1").replace(rx("((?:sokağ|cadde|mahalle|bulvar|site)[ıisü]+)n[dt][ae]$"), "$1")
+        return ToolCall("set_place", mapOf("name" to if (key.startsWith("ev")) "ev" else "iş", "address" to body))
+    }
+
+    /** "her gün 9'da ilacımı hatırlat", "her pazartesi sabah 8'de çöpü hatırlat", "hafta içi 7'de …" */
+    private fun parseRepeating(s: String): ToolCall? {
+        val m = rx("^(?:bana )?(her gün|her sabah|her öğlen|her akşam|her gece|hafta içi(?: her gün)?|her (?:pazartesi|salı|çarşamba|perşembe|cuma|cumartesi|pazar)(?: günü)?) " +
+            "((?:(?:sabah|öğlen|öğleden sonra|akşam|gece) )?(?:saat )?\\d{1,2}(?:[:.]\\d{2})?(?:'?(?:de|da|te|ta))?(?: buçuk(?:ta)?)?) (?:bana )?(.+?) (?:diye )?hatırlat(?:ır mısın|sana)?$").find(s) ?: return null
+        val freq = m.groupValues[1]
+        val period = rx("(sabah|öğlen|akşam|gece)").find(freq)?.value?.let { "$it " } ?: ""
+        val (h, min) = parseClock(period + m.groupValues[2]) ?: return null
+        val cal = (today().clone() as java.util.Calendar)
+        val now = cal.timeInMillis
+        cal.set(java.util.Calendar.HOUR_OF_DAY, h); cal.set(java.util.Calendar.MINUTE, min)
+        cal.set(java.util.Calendar.SECOND, 0); cal.set(java.util.Calendar.MILLISECOND, 0)
+        val weekday = WEEKDAYS.find(freq)?.groupValues?.get(1)
+        val repeat = when { weekday != null -> "weekly"; freq.startsWith("hafta içi") -> "weekdays"; else -> "daily" }
+        if (weekday != null) cal.add(java.util.Calendar.DAY_OF_YEAR, daysUntil(WEEKDAY_NUM.getValue(weekday)))
+        while (cal.timeInMillis <= now || (repeat == "weekdays" && cal.get(java.util.Calendar.DAY_OF_WEEK) in setOf(java.util.Calendar.SATURDAY, java.util.Calendar.SUNDAY)))
+            cal.add(java.util.Calendar.DAY_OF_YEAR, if (repeat == "weekly") 7 else 1)
+        val at = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US).format(cal.time)
+        return ToolCall("set_reminder", mapOf("text" to reminderText(m.groupValues[3]), "at" to at, "repeat" to repeat))
     }
 
     /** "yarın sabah 9'da" → "2026-12-05T09:00". Gün verilmemiş ve saat geçmişse yarın. */
@@ -532,6 +581,7 @@ class LocalCommandParser(
             "çarşamba" to java.util.Calendar.WEDNESDAY, "perşembe" to java.util.Calendar.THURSDAY,
             "cuma" to java.util.Calendar.FRIDAY, "cumartesi" to java.util.Calendar.SATURDAY, "pazar" to java.util.Calendar.SUNDAY,
         )
+        private val ADDRESS_WORDS = rx("\\b(?:mah(?:alle\\w*)?|sok(?:ak\\w*|ağ\\w*)?|cad(?:de\\w*)?|bulvar\\w*|apartman\\w*|apt|sitesi\\w*|blok\\w*|no|numara)\\b")
         private val MUSIC_END = rx("\\b(çal|çalar mısın|çalsana|çalabilir misin|dinlet|oynat|dinlemek istiyorum)$")
         private val MULTI_CALL = rx("^(.+?) ve (.+?) (?:ara|arar mısın|arayın|arasana)$")
 
@@ -694,7 +744,21 @@ object TurkishText {
         return w
     }
 
-    fun foldForMatch(s: String): String = s.lowercase(tr)
-        .replace('ı', 'i').replace('ğ', 'g').replace('ü', 'u').replace('ş', 's').replace('ö', 'o').replace('ç', 'c')
-        .replace(rx("[^a-z0-9 ]"), "").trim()
+    /** Eşleştirme için sadeleştir: "Şule Öz 🧡" → "sule oz". Rehberdeki her ad için çağrılır; bu yüzden kalıpsız ve hızlı. */
+    fun foldForMatch(s: String): String {
+        val l = s.lowercase(tr)
+        val b = StringBuilder(l.length)
+        for (ch in l) when (ch) {
+            'ı', 'î' -> b.append('i')
+            'ğ' -> b.append('g')
+            'ü', 'û' -> b.append('u')
+            'ş' -> b.append('s')
+            'ö' -> b.append('o')
+            'ç' -> b.append('c')
+            'â' -> b.append('a')
+            in 'a'..'z', in '0'..'9', ' ' -> b.append(ch)
+            else -> {}
+        }
+        return b.trim().toString()
+    }
 }

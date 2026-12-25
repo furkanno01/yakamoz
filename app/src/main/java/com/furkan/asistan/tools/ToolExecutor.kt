@@ -36,13 +36,21 @@ class ToolExecutor(private val context: Context) {
     /** Assistant tarafından bağlanır (GeminiClient.webAnswer). */
     @Volatile var webSearch: ((String) -> String)? = null
     private val lists = com.furkan.asistan.productivity.ListStore(context)
+    /** Kullanıcının şehri (AppSettings'ten bağlanır) */
+    var homeCity: () -> String = { "" }
+    var saveHomeCity: (String) -> Unit = {}
+
+    /** Son işlemi geri alan adım; başka bir işlem yapılınca yenilenir ya da düşer. Dönen metin söylenir. */
+    @Volatile private var undo: (() -> String)? = null
     private val alarmPrefs = context.getSharedPreferences("asistan_alarms", Context.MODE_PRIVATE)
     private val calendar = com.furkan.asistan.productivity.CalendarHelper(context)
 
     fun execute(call: ToolCall): ToolResult {
         ToolCatalog.validate(call)?.let { return ToolResult(false, it) }
+        if (call.name != "undo_last" && call.name !in ToolPolicy.READ_ONLY) undo = null
         return try {
             when (call.name) {
+                "undo_last" -> undo?.let { u -> undo = null; ToolResult(true, u()) } ?: ToolResult(false, "Geri alabileceğim bir işlem yok.")
                 "call_contact" -> callContact(call.str("contact_name"))
                 "set_volume" -> setVolume(call.str("action"), call.int("level"))
                 "toggle_flashlight" -> flashlight(call.bool("on") ?: true)
@@ -65,27 +73,29 @@ class ToolExecutor(private val context: Context) {
                 "search_youtube" -> searchYoutube(call.str("query")!!)
                 "start_navigation" -> navigate(call.str("destination")!!)
                 "set_contact_alias" -> setAlias(call.str("alias")!!, call.str("contact_name")!!)
-                "set_place" -> { memory.setPlace(call.str("name")!!, call.str("address")!!); ToolResult(true, "${call.str("name")} olarak kaydettim.") }
-                "set_reminder" -> setReminder(call.str("text") ?: "hatırlatma", call.str("at"), call.int("in_minutes"))
+                "set_place" -> setPlace(call.str("name")!!, call.str("address")!!)
+                "set_reminder" -> setReminder(call.str("text") ?: "hatırlatma", call.str("at"), call.int("in_minutes"), com.furkan.asistan.productivity.Repeat.clean(call.str("repeat")))
                 "list_reminders" -> listReminders()
                 "cancel_reminder" -> cancelReminder(call.str("text"))
                 "add_to_list" -> addToList(call.str("list"), call.str("items")!!)
                 "read_list" -> readList(call.str("list"))
                 "remove_from_list" -> lists.remove(call.str("list")!!, call.str("item")!!)
+                    ?.also { gone -> val k = lists.key(call.str("list")); undo = { lists.add(k, listOf(gone)); "$gone $k listesine geri eklendi." } }
                     ?.let { ToolResult(true, "$it ${lists.key(call.str("list"))} listesinden silindi.") }
                     ?: ToolResult(false, "${call.str("item")} listede yok.")
-                "add_note" -> { lists.add("notlar", listOf(call.str("text")!!)); ToolResult(true, "Not aldım.") }
+                "add_note" -> { val n = lists.add("notlar", listOf(call.str("text")!!)); undo = { n.forEach { lists.removeExact("notlar", it) }; "Son notu sildim." }; ToolResult(true, "Not aldım.") }
                 "read_notes" -> readList("notlar")
                 "read_calendar" -> readCalendar(call.str("date"))
                 "add_calendar_event" -> addEvent(call.str("title")!!, call.str("start")!!, call.int("duration_minutes") ?: 60)
-                "get_weather" -> com.furkan.asistan.productivity.WebInfo.weatherResult(
-                    call.str("city") ?: memory.resolvePlace("şehir") ?: DEFAULT_CITY, call.int("day_offset") ?: 0
-                ).let { (t, c) -> ToolResult(c != null, t, card = c) }
+                "get_weather" -> weather(call.str("city") ?: memory.resolvePlace("şehir") ?: homeCity(), call.int("day_offset") ?: 0)
                 "get_news" -> ToolResult(true, com.furkan.asistan.productivity.WebInfo.news(call.str("topic")))
                 "web_search" -> webSearch?.let { ws -> ToolResult(true, ws(call.str("query")!!)) }
                     ?: ToolResult(false, "Web araması şu an kullanılamıyor.")
-                "remember_fact" -> if (memory.addFact(call.str("fact")!!)) ToolResult(true, "Tamam, aklımda.") else ToolResult(true, "Bunu zaten biliyorum.")
+                "remember_fact" -> if (memory.addFact(call.str("fact")!!)) {
+                    val f = call.str("fact")!!.trim().removeSuffix("."); undo = { memory.removeFact(f); "Tamam, unuttum." }
+                    ToolResult(true, "Tamam, aklımda.") } else ToolResult(true, "Bunu zaten biliyorum.")
                 "forget_fact" -> memory.forgetFacts(call.str("topic")!!).let {
+                    if (it.isNotEmpty()) undo = { it.forEach { f -> memory.addFact(f) }; "Yeniden hatırlıyorum." }
                     if (it.isEmpty()) ToolResult(false, "${call.str("topic")} ile ilgili kayıtlı bilgi yok.") else ToolResult(true, "Unuttum: ${it.joinToString("; ")}.")
                 }
                 "list_memory" -> listMemory()
@@ -95,7 +105,9 @@ class ToolExecutor(private val context: Context) {
                     else { memory.setRoutine(call.str("trigger")!!, steps)
                         ToolResult(true, "\"${call.str("trigger")}\" dediğinde şunları yapacağım: ${steps.joinToString(", ")}.") }
                 }
-                "delete_routine" -> if (memory.removeRoutine(call.str("trigger")!!)) ToolResult(true, "Rutini sildim.") else ToolResult(false, "Böyle bir rutin yok.")
+                "delete_routine" -> { val t = call.str("trigger")!!; val old = memory.stepsOf(t); if (memory.removeRoutine(t)) {
+                    if (old != null) undo = { memory.setRoutine(t, old); "Rutin geri geldi." }
+                    ToolResult(true, "Rutini sildim.") } else ToolResult(false, "Böyle bir rutin yok.") }
                 "send_whatsapp_message", "reply_message", "clear_list" -> ToolResult(false, "Bu işlem onay gerektirir.")
                 else -> ToolResult(false, "Bu işlemi henüz yapamıyorum.")
             }
@@ -130,7 +142,9 @@ class ToolExecutor(private val context: Context) {
                     val k = lists.key(call.str("list")); val n = lists.items(k).size
                     if (n == 0) Prepared.Fail(ToolResult(false, "$k listesi zaten boş."))
                     else Prepared.Ready("$k listesindeki $n öğenin hepsini sileyim mi?") {
-                        lists.clear(k); ToolResult(true, "$k listesini temizledim.")
+                        val old = lists.items(k); lists.clear(k)
+                        undo = { lists.add(k, old); "$k listesi geri geldi, ${old.size} öğe var." }
+                        ToolResult(true, "$k listesini temizledim. Yanlışlıksa \"geri al\" diyebilirsin.")
                     }
                 }
                 else -> Prepared.Fail(ToolResult(false, "Bu işlem için onay akışı yok."))
@@ -156,40 +170,60 @@ class ToolExecutor(private val context: Context) {
 
     // ---------- arama ----------
 
-    data class Contact(val name: String, val number: String)
+    /** number: aramada kullanılacak; mobile: WhatsApp için cep numarası (yoksa number) */
+    data class Contact(val name: String, val number: String, val mobile: String = number)
+
+    private class Row(val name: String, val folded: String, val number: String, val mobileType: Boolean, val primary: Boolean)
+    @Volatile private var contactCache: Pair<Long, List<Row>>? = null
+
+    /** Rehber bir komut içinde 2-4 kez taranıyordu; bir dakika bellekte tutulur. */
+    private fun contactRows(): List<Row> {
+        contactCache?.let { (t, l) -> if (System.currentTimeMillis() - t < 60_000) return l }
+        val out = ArrayList<Row>()
+        val p = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+        context.contentResolver.query(
+            p, arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY),
+            null, null, null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(0) ?: continue
+                val number = c.getString(1) ?: continue
+                out += Row(name, TurkishText.foldForMatch(name), number, c.getInt(2) == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE, c.getInt(3) != 0)
+            }
+        }
+        contactCache = System.currentTimeMillis() to out
+        return out
+    }
+
+    /** Aynı kişinin birden çok numarası varsa: varsayılan işaretli → cep → ilk. WhatsApp'a hep cep numarası gider. */
+    private fun toContacts(rows: List<Row>): List<Contact> = rows.groupBy { it.name }.map { (name, rs) ->
+        val mobile = rs.firstOrNull { isMobile(it.number) } ?: rs.firstOrNull { it.mobileType }
+        val best = rs.firstOrNull { it.primary } ?: mobile ?: rs.first()
+        Contact(name, best.number, (mobile ?: best).number)
+    }
+
+    private fun isMobile(raw: String) = waNumber(raw).let { it.length == 12 && it.startsWith("905") }
 
     fun findContacts(query: String): List<Contact> {
         if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             throw SecurityException("READ_CONTACTS")
         }
         val aliased = memory.resolveAlias(query)
-        val q = TurkishText.foldForMatch(aliased ?: query)
-        val stripped = TurkishText.foldForMatch(aliased ?: TurkishText.stripCaseSuffix(query))
-        val all = mutableListOf<Contact>()
-        context.contentResolver.query(
-            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-            arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
-            null, null, null
-        )?.use { c ->
-            while (c.moveToNext()) {
-                val name = c.getString(0) ?: continue
-                val number = c.getString(1) ?: continue
-                all += Contact(name, number)
-            }
-        }
-        fun matches(key: String, exact: Boolean) = all.filter {
-            val n = TurkishText.foldForMatch(it.name)
-            if (exact) n == key else n.split(' ').any { part -> part == key } || n.startsWith("$key ")
-        }
-        for (key in listOf(q, stripped).distinct()) {
-            val exact = matches(key, true)
-            if (exact.isNotEmpty()) return exact.distinctBy { it.name }
-        }
-        for (key in listOf(q, stripped).distinct()) {
-            val partial = matches(key, false)
-            if (partial.isNotEmpty()) return partial.distinctBy { it.name }
-        }
+        val keys = listOf(TurkishText.foldForMatch(aliased ?: query), TurkishText.foldForMatch(aliased ?: TurkishText.stripCaseSuffix(query)))
+            .filter { it.isNotBlank() }.distinct()
+        val all = contactRows()
+        for (key in keys) all.filter { it.folded == key }.takeIf { it.isNotEmpty() }?.let { return toContacts(it) }
+        for (key in keys) all.filter { it.folded.startsWith("$key ") || it.folded.split(' ').any { part -> part == key } }
+            .takeIf { it.isNotEmpty() }?.let { return toContacts(it) }
         return emptyList()
+    }
+
+    /** "Hangisi?" cevabı: ekranda düğme, sesle "ikincisi" ya da soyadı */
+    private fun ambiguous(found: List<Contact>, ask: String): ToolResult {
+        val names = found.take(5).map { it.name }
+        val more = if (found.size > 5) " ve ${found.size - 5} kişi daha" else ""
+        return ToolResult(false, "Birden fazla kişi var: ${names.joinToString(", ")}$more. $ask", choices = names)
     }
 
     private fun callContact(name: String?): ToolResult {
@@ -197,10 +231,7 @@ class ToolExecutor(private val context: Context) {
         val found = findContacts(name)
         return when {
             found.isEmpty() -> ToolResult(false, "Rehberde $name adında birini bulamadım.", ToolResult.Code.NOT_FOUND)
-            found.size > 1 -> ToolResult(
-                false,
-                "Birden fazla kişi var: ${found.take(4).joinToString(", ") { it.name }}. Hangisini arayayım? Tam adını söyle."
-            )
+            found.size > 1 -> ambiguous(found, "Hangisini arayayım?")
             else -> {
                 val c = found.first()
                 val canCall = context.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
@@ -227,6 +258,7 @@ class ToolExecutor(private val context: Context) {
             "set" -> ((level ?: 50).coerceIn(0, 100) * max / 100.0).roundToInt() to "Ses yüzde ${level ?: 50} yapıldı."
             else -> return ToolResult(false, "Sesi nasıl ayarlayacağımı anlamadım.")
         }
+        undo = { am.setStreamVolume(stream, cur, AudioManager.FLAG_SHOW_UI); "Ses eski seviyesinde." }
         am.setStreamVolume(stream, target, AudioManager.FLAG_SHOW_UI)
         return ToolResult(true, msg)
     }
@@ -246,6 +278,12 @@ class ToolExecutor(private val context: Context) {
             return ToolResult(false, "Parlaklığı değiştirmem için açılan ekranda izin vermen gerekiyor.")
         }
         val cr = context.contentResolver
+        val oldMode = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
+        val oldLevel = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+        undo = {
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, oldLevel)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, oldMode); "Parlaklık eski haline döndü."
+        }
         Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
         Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (level.coerceIn(0, 100) * 255 / 100).coerceAtLeast(1))
         return ToolResult(true, "Parlaklık yüzde $level yapıldı.")
@@ -407,7 +445,7 @@ class ToolExecutor(private val context: Context) {
         val found = findContacts(name)
         return when {
             found.isEmpty() -> null to ToolResult(false, "Rehberde $name adında birini bulamadım. Takma adsa önce \"$name, rehberdeki şu kişi\" diye tanıtabilirsin.")
-            found.size > 1 -> null to ToolResult(false, "Birden fazla kişi var: ${found.take(4).joinToString(", ") { it.name }}. Hangisi?")
+            found.size > 1 -> null to ambiguous(found, "Hangisi?")
             else -> found.first() to null
         }
     }
@@ -439,6 +477,7 @@ class ToolExecutor(private val context: Context) {
         val text = message.trim()
         return Prepared.Ready("${c.name} kişisine WhatsApp'tan \"$text\" yazayım mı?") {
             // Önce arka planda: bu kişinin ekranda duran WhatsApp bildirimi varsa "Yanıtla" ile gönder (WhatsApp açılmaz)
+            undo = null
             val bg = whatsAppNotificationOf(c.name)?.let { m -> NotificationReader.reply(context, m, text) } ?: false
             Log.i(TAG, "send_whatsapp: arka plan " + if (bg) "gönderildi (bildirimden)" else "yok, WhatsApp açılıyor")
             if (bg) ToolResult(true, "${c.name} kişisine mesaj gönderildi.") else sendWhatsAppViaScreen(c, text)
@@ -447,7 +486,7 @@ class ToolExecutor(private val context: Context) {
 
     private fun sendWhatsAppViaScreen(c: Contact, text: String): ToolResult {
         return run {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${waNumber(c.number)}?text=${Uri.encode(text)}"))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/${waNumber(c.mobile)}?text=${Uri.encode(text)}"))
                 .setPackage(AssistantAccessibilityService.WHATSAPP_PACKAGE)
             start(intent)
             if (!AssistantAccessibilityService.isEnabled(context)) {
@@ -470,7 +509,7 @@ class ToolExecutor(private val context: Context) {
         val list = NotificationReader.query(null, "whatsapp", limit = 20)
         val hit = list.firstOrNull { !it.isGroup && it.replyAction != null && TurkishText.foldForMatch(it.sender) == want }
             ?.takeIf { NotificationReader.isActive(it.key) == true }
-        if (hit == null) Log.i(TAG, "send_whatsapp: '$contactName' için bildirim yok; bildirimdeki adlar=${list.map { it.sender }.distinct()}")
+        if (hit == null) Log.i(TAG, "send_whatsapp: bu kişi için bildirim yok (${list.size} mesaj bakıldı)")
         return hit
     }
 
@@ -501,7 +540,7 @@ class ToolExecutor(private val context: Context) {
             candidates, who, { it.sender }, { it.conversation }, { it.isGroup })) {
             is com.furkan.asistan.integration.MessageMatch.Pick.Single -> pick.item
             is com.furkan.asistan.integration.MessageMatch.Pick.Ambiguous ->
-                return Prepared.Fail(ToolResult(false, "Birden fazla kişi var: ${pick.names.joinToString(", ")}. Hangisine yanıt vereyim?"))
+                return Prepared.Fail(ToolResult(false, "Birden fazla kişi var: ${pick.names.joinToString(", ")}. Hangisine yanıt vereyim?", choices = pick.names))
             else -> return Prepared.Fail(
                 if (candidates.any { it.isGroup }) ToolResult(false, "Bu mesaj bir grupta. Gruba yanıt vermek için grubun adını da söyle.") else notFound
             )
@@ -522,8 +561,11 @@ class ToolExecutor(private val context: Context) {
         val found = findContacts(contactName)
         return when {
             found.isEmpty() -> ToolResult(false, "Rehberde $contactName adında birini bulamadım.")
-            found.size > 1 -> ToolResult(false, "Birden fazla kişi var: ${found.take(4).joinToString(", ") { it.name }}. Tam adını söyler misin?")
-            else -> { memory.setAlias(alias, found.first().name); ToolResult(true, "Tamam, $alias artık ${found.first().name}.") }
+            found.size > 1 -> ambiguous(found, "Hangisi?")
+            else -> { val old = memory.aliases()[TurkishText.normalize(alias).trim()]
+                memory.setAlias(alias, found.first().name)
+                undo = { if (old != null) memory.setAlias(alias, old) else memory.removeAlias(alias); "Takma adı eski haline getirdim." }
+                ToolResult(true, "Tamam, $alias artık ${found.first().name}.") }
         }
     }
 
@@ -572,7 +614,7 @@ class ToolExecutor(private val context: Context) {
     private fun waitForPlayback(ms: Long, before: String?, wasPlaying: Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
-            Thread.sleep(400)
+            Thread.sleep(250)
             val c = spotifyController()
             if (isPlaying(c) && (!wasPlaying || before == null || title(c) != before)) return true
         }
@@ -594,7 +636,10 @@ class ToolExecutor(private val context: Context) {
             if (wasPlaying) return ToolResult(true, "Spotify zaten çalıyor.")
             if (c0 != null) c0.transportControls.play() else {
                 start(launch)
-                Thread.sleep(2500)
+                // Spotify'ın oturumu hazır olur olmaz çal (sabit bekleme yerine en çok 5 sn yokla)
+                val end = System.currentTimeMillis() + 5_000
+                while (spotifyController() == null && System.currentTimeMillis() < end) Thread.sleep(200)
+                Thread.sleep(300)
                 spotifyController()?.transportControls?.play()
             }
             return if (waitForPlayback(4000, null, false)) ToolResult(true, "Spotify'da müzik başladı.")
@@ -614,44 +659,21 @@ class ToolExecutor(private val context: Context) {
             .setPackage(SPOTIFY)
             .putExtra(android.app.SearchManager.QUERY, q)
             .putExtra(android.provider.MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*"))
-        if (waitForPlayback(6000, before, wasPlaying)) return okPlaying(q)
+        if (waitForPlayback(4500, before, wasPlaying)) return okPlaying(q)
         Log.i(TAG, "play_music: arama isteği çalmadı, oturum eylemleri=${spotifyController()?.playbackState?.actions}")
 
-        // 2) Medya oturumu üzerinden (Spotify izin veriyorsa)
-        spotifyController()?.let { c ->
-            if (c.playbackState?.actions?.and(android.media.session.PlaybackState.ACTION_PLAY_FROM_SEARCH) != 0L) {
-                c.transportControls.playFromSearch(q, android.os.Bundle())
-                if (waitForPlayback(4000, before, wasPlaying)) return okPlaying(q)
-            }
-        }
-
-        return ToolResult(false, "Spotify'da $q aramasını açtım ama otomatik çalamadım. Erişilebilirlik izni açılırsa sonuca kendim dokunabilirim.")
-    }
-
-    /**
-     * Ekranı açmadan çalma: Spotify'ın medya oturumuna "ara ve çal" gönderir
-     * (Google Asistan / Android Auto'nun yolu). Spotify kapalıysa oturum yoktur, false döner.
-     */
-    private fun playInBackground(c: android.media.session.MediaController?, q: String, before: String?, wasPlaying: Boolean): Boolean {
-        if (c == null) { Log.i(TAG, "play_music: arka plan yok (Spotify oturumu kapalı)"); return false }
-        val actions = c.playbackState?.actions ?: 0L
-        if (actions and android.media.session.PlaybackState.ACTION_PLAY_FROM_SEARCH == 0L) {
-            Log.i(TAG, "play_music: Spotify aramadan çalmayı desteklemiyor, eylemler=$actions")
-            return false
-        }
-        c.transportControls.playFromSearch(q, android.os.Bundle())
-        val ok = waitForPlayback(3500, before, wasPlaying)
-        Log.i(TAG, "play_music: arka planda çalma " + if (ok) "başarılı (${title(spotifyController())})" else "olmadı")
-        return ok
+        return ToolResult(false, "Spotify'da $q aramasını açtım. Şarkıyı kendim başlatabilmem için Ayarlar'dan erişilebilirlik iznini açman gerekiyor.")
     }
 
     /** Arama sonuçlarını aç, ilk uygun sonuca dokun, "Çal"a bas. */
     private fun playViaScreen(q: String, before: String?, wasPlaying: Boolean): ToolResult {
         if (!ensureUnlocked()) return ToolResult(false, "Şarkıyı seçebilmem için telefonun kilidini açman gerekiyor.")
         start(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("spotify:search:" + android.net.Uri.encode(q))).setPackage(SPOTIFY))
-        val r = AssistantAccessibilityService.playOnSpotify(q, { isPlaying(spotifyController()) && title(spotifyController()) != before })
+        val r = AssistantAccessibilityService.playOnSpotify(q, canVerify = NotificationReader.isEnabled(context)) { isPlaying(spotifyController()) }
         Log.i(TAG, "play_music: ekrandan çalma sonucu=$r")
-        if (r == AssistantAccessibilityService.Result.DONE || waitForPlayback(2000, before, wasPlaying)) return okPlaying(q)
+        if (r == AssistantAccessibilityService.Result.NOT_ENABLED)
+            return ToolResult(false, "Spotify'da $q aramasını açtım ama erişilebilirlik servisi yanıt vermiyor. Ayarlar'dan kapatıp yeniden açman gerekebilir.")
+        if (r == AssistantAccessibilityService.Result.DONE || waitForPlayback(1500, before, wasPlaying)) return okPlaying(q)
         return ToolResult(false, "Spotify'da $q için arama açtım ama çalmayı başlatamadım. İlk sonuca dokunabilirsin.")
     }
 
@@ -671,22 +693,34 @@ class ToolExecutor(private val context: Context) {
         return "$day saat ${hmFmt.format(Date(at))}"
     }
 
-    private fun setReminder(text: String, at: String?, inMinutes: Int?): ToolResult {
-        val time = when {
+    private fun setReminder(text: String, at: String?, inMinutes: Int?, repeat: String = ""): ToolResult {
+        val rp = com.furkan.asistan.productivity.Repeat
+        val asked = when {
             inMinutes != null && inMinutes > 0 -> System.currentTimeMillis() + inMinutes * 60_000L
             at != null -> com.furkan.asistan.productivity.CalendarHelper.parseDateTime(at) ?: return ToolResult(false, "Zamanı anlayamadım.")
             else -> return ToolResult(false, "Ne zaman hatırlatayım?")
         }
+        val time = rp.first(asked, repeat, System.currentTimeMillis())
         if (time < System.currentTimeMillis() - 30_000) return ToolResult(false, "Bu zaman geçmiş, başka bir zaman söyler misin?")
-        com.furkan.asistan.productivity.Reminders.add(context, time, text)
-        val rel = if (inMinutes != null && inMinutes in 1..120) "$inMinutes dakika sonra" else whenText(time)
-        return ToolResult(true, "Tamam, $rel \"$text\" diye hatırlatacağım.")
+        val r = com.furkan.asistan.productivity.Reminders.add(context, time, text, repeat)
+        undo = { com.furkan.asistan.productivity.Reminders.remove(context, r.id); "Hatırlatmayı kaldırdım." }
+        val rel = when {
+            repeat.isNotEmpty() -> rp.describe(time, repeat) + (if (repeat == rp.WEEKLY) "" else ", ilki ${whenText(time).substringBefore(" saat")}") + ","
+            inMinutes != null && inMinutes in 1..120 -> "$inMinutes dakika sonra"
+            else -> whenText(time)
+        }
+        // "keki hatırlatacağım" doğal; "toplantıya git" gibi cümleler tırnakla okunur
+        val what = if (text.last() in "ıiuü" && text.count { it == ' ' } <= 2) text else "\"$text\" diye"
+        return ToolResult(true, "Tamam, $rel $what hatırlatacağım.")
     }
+
+    private fun reminderLine(r: com.furkan.asistan.productivity.Reminder) =
+        (if (r.repeat.isNotEmpty()) com.furkan.asistan.productivity.Repeat.describe(r.at, r.repeat) else whenText(r.at)) + " " + r.text
 
     private fun listReminders(): ToolResult {
         val all = com.furkan.asistan.productivity.Reminders.all(context)
         if (all.isEmpty()) return ToolResult(true, "Kurulu hatırlatma yok.")
-        return ToolResult(true, "${all.size} hatırlatma var: " + all.take(5).joinToString(", ") { "${whenText(it.at)} ${it.text}" } + ".")
+        return ToolResult(true, "${all.size} hatırlatma var: " + all.take(5).joinToString(", ") { reminderLine(it) } + ".")
     }
 
     private fun cancelReminder(text: String?): ToolResult {
@@ -694,8 +728,10 @@ class ToolExecutor(private val context: Context) {
         if (all.isEmpty()) return ToolResult(false, "Kurulu hatırlatma yok.")
         val f = text?.let { TurkishText.foldForMatch(it) }
         val r = if (f.isNullOrBlank()) all.first() else all.firstOrNull { TurkishText.foldForMatch(it.text).contains(f) }
+            ?: all.firstOrNull { rm -> f.split(' ').any { w -> w.length >= 4 && TurkishText.foldForMatch(rm.text).split(' ').any { it.take(4) == w.take(4) } } }
             ?: return ToolResult(false, "$text ile ilgili hatırlatma bulamadım.")
         com.furkan.asistan.productivity.Reminders.remove(context, r.id)
+        undo = { com.furkan.asistan.productivity.Reminders.add(context, r.at, r.text, r.repeat); "${r.text} hatırlatması yeniden kuruldu." }
         return ToolResult(true, "${r.text} hatırlatmasını iptal ettim.")
     }
 
@@ -704,6 +740,7 @@ class ToolExecutor(private val context: Context) {
         val k = lists.key(list)
         val added = lists.add(k, parts)
         if (added.isEmpty()) return ToolResult(true, "Bunlar $k listesinde zaten var.")
+        undo = { added.forEach { lists.removeExact(k, it) }; "${added.joinToString(", ")} $k listesinden çıkarıldı." }
         return ToolResult(true, "${added.joinToString(", ")} $k listesine eklendi.")
     }
 
@@ -761,15 +798,42 @@ class ToolExecutor(private val context: Context) {
     private fun navigate(destination: String): ToolResult {
         val saved = memory.resolvePlace(destination)
         val norm = TurkishText.normalize(destination)
-        if (saved == null && norm in setOf("ev", "eve", "evime", "iş", "işe", "ofis", "ofise", "işyerine")) {
-            return ToolResult(false, "$destination için kayıtlı bir adres yok. \"Evim şu adreste\" diyerek kaydedebilirsin.")
+        if (saved == null && norm in HOME_WORDS + WORK_WORDS) {
+            val key = if (norm in HOME_WORDS) "ev" else "iş"
+            val label = if (key == "ev") "Ev" else "İş"
+            return ToolResult(false, "$label adresin kayıtlı değil. Adresini şimdi söyle, hem kaydedeyim hem yol tarifini açayım.",
+                ask = Ask(handsOff = true) { said ->
+                    val r = setPlace(key, said.replace(Regex("^(evim|iş yerim|ev adresim|iş adresim)\\s+", RegexOption.IGNORE_CASE), ""))
+                    val n = navigate(key)
+                    ToolResult(n.success, "${r.message} ${n.message}")
+                })
         }
         val target = saved ?: destination
         val i = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=${Uri.encode(target)}"))
             .setPackage("com.google.android.apps.maps")
         start(i)
-        val label = if (saved != null) "Kayıtlı ${TurkishText.stripCaseSuffix(destination).removeSuffix("e")} adresine" else "$target için"
+        val label = when { saved == null -> "$target için"; norm in HOME_WORDS -> "Eve"; norm in WORK_WORDS -> "İşe"; else -> "Kayıtlı adrese" }
         return ToolResult(true, "$label yol tarifi başlatıldı.")
+    }
+
+    private fun setPlace(name: String, address: String): ToolResult {
+        val old = memory.places()[TurkishText.normalize(name).trim()]
+        val nice = address.trim().trimEnd('.').split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.titlecase(tr) } }
+        memory.setPlace(name, nice)
+        undo = { if (old != null) memory.setPlace(name, old) else memory.removePlace(name); "Adresi eski haline getirdim." }
+        val n = when (TurkishText.normalize(name).trim()) { "ev" -> "Ev"; "iş" -> "İş"; else -> name.replaceFirstChar { it.titlecase(tr) } }
+        return ToolResult(true, "$n adresini $nice olarak kaydettim.")
+    }
+
+    private fun weather(city: String, day: Int): ToolResult {
+        if (city.isBlank()) return ToolResult(false, "Hangi şehirde yaşıyorsun? Söyle, bundan sonra hep oraya bakayım.", ask = Ask { said ->
+            val c = TurkishText.stripCaseSuffix(TurkishText.normalize(said)).replace(rxCityTail, "").trim().replaceFirstChar { it.titlecase(tr) }
+            val r = weather(c, day)
+            if (r.success) saveHomeCity(c)
+            r
+        })
+        val (t, card) = com.furkan.asistan.productivity.WebInfo.weatherResult(city, day)
+        return ToolResult(card != null, t, card = card)
     }
 
     /**
@@ -811,5 +875,9 @@ class ToolExecutor(private val context: Context) {
         else -> null
     }
 
-    companion object { const val TAG = "Asistan"; const val SPOTIFY = "com.spotify.music"; const val DEFAULT_CITY = "Bursa" }
+    companion object { const val TAG = "Asistan"; const val SPOTIFY = "com.spotify.music"; 
+        private val HOME_WORDS = setOf("ev", "eve", "evime", "evim")
+        private val WORK_WORDS = setOf("iş", "işe", "ofis", "ofise", "işyerine", "iş yerine", "işyeri", "iş yeri")
+        private val rxCityTail = Regex("'?(?:da|de|ta|te)?(?: yaşıyorum| oturuyorum)$")
+    }
 }

@@ -96,7 +96,7 @@ class AppSettings(context: Context) {
 
     /** Seçili Claude modeli */
     var claudeModel: String
-        get() = prefs.getString("claude_model", null)?.takeIf { it.isNotBlank() } ?: com.furkan.asistan.gemini.ClaudeClient.DEFAULT_MODEL
+        get() = prefs.getString("claude_model", null)?.takeIf { it.isNotBlank() }?.let { OLD_CLAUDE[it] ?: it } ?: com.furkan.asistan.gemini.ClaudeClient.DEFAULT_MODEL
         set(v) = prefs.edit().putString("claude_model", v).apply()
 
     /** Sürüş modu: arabaya binince kısa cevaplar, mesajları sorma, Android Auto sohbeti */
@@ -133,6 +133,26 @@ class AppSettings(context: Context) {
     var userName: String
         get() = prefs.getString("user_name", "") ?: ""
         set(v) = prefs.edit().putString("user_name", v.trim().take(30)).apply()
+
+    /** Hava durumu ve yapay zekâ için şehir; boşsa ilk hava sorusunda sorulur */
+    var homeCity: String
+        get() = prefs.getString("home_city", "") ?: ""
+        set(v) = prefs.edit().putString("home_city", v.trim().take(40)).apply()
+
+    /** Erişilebilirlik izni bir kez açıldı mı (sonradan kapanırsa ana ekranda uyarmak için) */
+    var accessibilitySeen: Boolean
+        get() = prefs.getBoolean("acc_seen", false)
+        set(v) = prefs.edit().putBoolean("acc_seen", v).apply()
+
+    /** Başka uygulamadayken konuşma balonu göster */
+    var floatingOrb: Boolean
+        get() = prefs.getBoolean("floating_orb", true)
+        set(v) = prefs.edit().putBoolean("floating_orb", v).apply()
+
+    init {
+        // 0.8 ve öncesinde varsayılan şehir herkeste Bursa'ydı: güncelleyen kullanıcıda değişmesin, yeni kurulumda sorulsun
+        if (!prefs.contains("home_city")) homeCity = if (prefs.all.isNotEmpty()) "Bursa" else ""
+    }
 
     /** Karar 3: konuşma kaydı saklama süresi (gün). 0 = hiç kaydetme. Varsayılan 30. */
     var historyDays: Int
@@ -172,6 +192,7 @@ class AppSettings(context: Context) {
     }.getOrNull()
 
     companion object {
+        private val OLD_CLAUDE = mapOf("claude-sonnet-5-5" to "claude-sonnet-5-6", "claude-opus-5-5" to "claude-opus-5-6")
         private const val ALIAS = "asistan_api_key"
         private const val KEY_API = "gemini_api_key_enc"
         private const val KEY_MODEL = "gemini_model"

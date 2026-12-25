@@ -27,32 +27,33 @@ class Earcon(private val context: Context) {
         }
     }
 
+    private var track: AudioTrack? = null
+
+    /** Tek AudioTrack yeniden kullanılır (her dinlemede yenisini açmak hem yavaş hem de sızıntıya açıktı). */
     private fun playTone() {
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setTransferMode(AudioTrack.MODE_STATIC)
-            .setBufferSizeInBytes(pcm.size * 2)
-            .build()
-        track.write(pcm, 0, pcm.size)
-        track.setNotificationMarkerPosition(pcm.size)
-        track.setPlaybackPositionUpdateListener(object : AudioTrack.OnPlaybackPositionUpdateListener {
-            override fun onMarkerReached(t: AudioTrack) { runCatching { t.release() } }
-            override fun onPeriodicNotification(t: AudioTrack) {}
-        })
-        track.play()
+        val t = track?.takeIf { it.state == AudioTrack.STATE_INITIALIZED } ?: newTrack().also { track = it }
+        val ok = runCatching { t.stop(); t.reloadStaticData(); t.play() }
+        if (ok.isFailure) { runCatching { t.release() }; track = newTrack().also { it.play() } }
     }
+
+    private fun newTrack(): AudioTrack = AudioTrack.Builder()
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .setAudioFormat(
+            AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+        )
+        .setTransferMode(AudioTrack.MODE_STATIC)
+        .setBufferSizeInBytes(pcm.size * 2)
+        .build()
+        .also { it.write(pcm, 0, pcm.size) }
 
     /** 660 Hz → 990 Hz, her biri ~70 ms, yumuşak giriş/çıkış */
     private fun buildChirp(): ShortArray {

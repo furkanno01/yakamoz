@@ -142,6 +142,10 @@ fun SettingsScreen(vm: AssistantViewModel, onBack: () -> Unit) {
                     OutlinedTextField(name, { name = it }, label = { Text("Adın") }, singleLine = true,
                         colors = geceFieldColors(), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
                     if (name.trim() != s.userName) ActionLink("Kaydet") { vm.saveUserName(name) }
+                    var city by remember(s.homeCity) { mutableStateOf(s.homeCity) }
+                    OutlinedTextField(city, { city = it }, label = { Text("Şehrin (hava durumu için)") }, singleLine = true,
+                        colors = geceFieldColors(), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+                    if (city.trim() != s.homeCity) ActionLink("Şehri kaydet") { vm.saveHomeCity(city) }
                 }
             }
             // SES
@@ -173,6 +177,10 @@ fun SettingsScreen(vm: AssistantViewModel, onBack: () -> Unit) {
                     if (phrase.trim() != s.wakePhrase) ActionLink("İfadeyi kaydet") { vm.saveWakePhrase(phrase) }
                     s.wakeStatus?.let { Text(it, fontSize = 12.sp, color = G.TextSoft) }
                     SettingRow("Açılınca hemen dinle", "Yan tuş / kısayolla açınca mikrofon hemen açılır", listenOnOpen) { listenOnOpen = it; vm.listenOnOpen = it }
+                    var floating by remember { mutableStateOf(com.furkan.asistan.AppContainer.settings.floatingOrb) }
+                    SettingRow("Konuşma balonu", "Başka uygulamadayken duyduğunu ve cevabı ekranın altında gösterir", floating) {
+                        floating = it; com.furkan.asistan.AppContainer.settings.floatingOrb = it
+                    }
                     Hint("Yan tuş: Ayarlar → Gelişmiş özellikler → Yan tuş → Çift bas → Asistan. Kulaklık takılıysa mikrofonu otomatik kullanılır.")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!Settings.canDrawOverlays(ctx)) ActionLink("Üstte gösterme izni") {
@@ -249,7 +257,7 @@ fun SettingsScreen(vm: AssistantViewModel, onBack: () -> Unit) {
                     }
                     PermRow("Bildirim erişimi", "Mesaj okuma, müzik kontrolü", notifOn)
                     if (!notifOn) ActionLink("Bildirim erişimini aç") { open(NotificationReader.settingsIntent()) }
-                    PermRow("Üstte gösterme", "Uygulama kapalıyken arama/alarm açma", Settings.canDrawOverlays(ctx))
+                    PermRow("Üstte gösterme", "Uygulama kapalıyken arama/alarm açma, konuşma balonu", Settings.canDrawOverlays(ctx))
                     ActionLink("Tüm uygulama izinleri", G.TextSoft, appDetails)
                 }
             }
@@ -261,6 +269,14 @@ fun SettingsScreen(vm: AssistantViewModel, onBack: () -> Unit) {
                         days = listOf(0, 7, 30)[i]; vm.setHistoryDays(days)
                     }
                     Hint("Okunan mesaj içerikleri hiç kaydedilmez. Ses kaydı saklanmaz. Yerel komutlar internetsiz çalışır; anlaşılmayan cümleler son birkaç mesajla birlikte yapay zekâya gönderilir. Telefon numaraları gönderilmez.")
+                }
+            }
+            // HAKKINDA
+            item {
+                SectionCard(R.drawable.ic_spark, G.Blue, G.BlueBg, "Hakkında",
+                    trailing = { Tag("Sürüm ${com.furkan.asistan.support.Diagnostics.version(ctx)}", G.Blue, G.BlueBg) }) {
+                    Hint("Bir şey çalışmazsa hemen ardından bu düğmeye bas; uygulamanın günlüğünü tek dosyada paylaşır. Dosyada söylediğin komutlardan ve kişi adlarından izler olabilir; kime gönderdiğine dikkat et. Kendiliğinden hiçbir yere gönderilmez.")
+                    ActionLink("Sorun bildir (günlüğü paylaş)") { vm.shareLog { open(it) } }
                 }
             }
         }

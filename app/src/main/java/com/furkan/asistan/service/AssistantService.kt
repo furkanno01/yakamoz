@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -79,8 +81,8 @@ class AssistantService : Service() {
 
         // Oturum mikrofonu kullanırken bekle, bitince devam et
         scope.launch {
-            engine.state.collect { st ->
-                val busy = st.sessionActive || st.phase != Phase.IDLE
+            // Yalnızca meşgul/boş değişince (her kısmi sözcükte bildirim yenilenmesin)
+            engine.state.map { it.sessionActive || it.phase != Phase.IDLE }.distinctUntilChanged().collect { busy ->
                 d.setPaused(busy)
                 notify(if (busy) "Konuşuyoruz…" else "\"${AppContainer.settings.wakePhrase}\" diye seslen")
             }

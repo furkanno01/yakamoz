@@ -96,6 +96,8 @@ class MemoryStore(context: Context) {
         o.keys().asSequence().associateWith { k -> val a = o.getJSONArray(k); List(a.length()) { a.getString(it) } }
     }.getOrDefault(emptyMap())
 
+    fun stepsOf(trigger: String): List<String>? = routines()[norm(trigger)]
+
     fun setRoutine(trigger: String, steps: List<String>) {
         val o = runCatching { JSONObject(prefs.getString(KEY_ROUTINES, "{}")!!) }.getOrDefault(JSONObject())
         o.put(norm(trigger), org.json.JSONArray(steps.map { it.trim() }.filter { it.isNotEmpty() }))

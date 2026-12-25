@@ -26,6 +26,7 @@ class Speaker(context: Context, engineSetting: String?) {
     @Volatile private var failed = false
     private val pending = mutableListOf<Pair<String, () -> Unit>>()
     private val callbacks = mutableMapOf<String, () -> Unit>()
+    @Volatile private var started: String? = null
     var lastError: String? = null
         private set
 
@@ -53,7 +54,7 @@ class Speaker(context: Context, engineSetting: String?) {
 
     init {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
+            override fun onStart(utteranceId: String?) { started = utteranceId }
             override fun onDone(utteranceId: String?) = finish(utteranceId)
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) = finish(utteranceId)
@@ -68,7 +69,10 @@ class Speaker(context: Context, engineSetting: String?) {
     }
 
     /** Metni okur, bitince onDone ana thread'de çağrılır. */
-    fun speak(text: String, onDone: () -> Unit = {}) {
+    fun speak(raw: String, onDone: () -> Unit = {}) {
+        // Emoji, yıldız, bağlantı gibi işaretler okunmaz; %, °, TL sözcüğe çevrilir (ekrandaki metin değişmez)
+        val text = com.furkan.asistan.nlu.SpeechText.clean(raw)
+        if (text.isBlank()) { main.post(onDone); return }
         if (gemini != null) {
             gemini.remainder = null
             gemini.speak(text) { ok ->
@@ -88,15 +92,24 @@ class Speaker(context: Context, engineSetting: String?) {
         val id = UUID.randomUUID().toString()
         synchronized(callbacks) { callbacks[id] = onDone }
         val r = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        // Motor sesi hiç başlatamadıysa (ses paketi inmemiş, motor takılmış) 30+ sn bekleme; cevap zaten ekranda
+        main.postDelayed({
+            if (started != id && synchronized(callbacks) { id in callbacks }) { Log.w(TAG, "ses motoru başlamadı, geçiliyor"); tts.stop(); finish(id) }
+        }, 7_000)
         if (r != TextToSpeech.SUCCESS) finish(id)
     }
 
     fun stop() {
         gemini?.stop()
         tts.stop()
+        // Motor hazır olmadan durdurulduysa bekleyen cümle sonradan okunmasın
+        val waiting = pending.map { it.second }.also { pending.clear() }
         val all = synchronized(callbacks) { callbacks.values.toList().also { callbacks.clear() } }
-        all.forEach { main.post(it) }
+        (all + waiting).forEach { main.post(it) }
     }
+
+    /** "Sesi dene": Gemini sesi beklemedeyse hemen yeniden denensin */
+    fun retryNow() { gemini?.resetCooldown() }
 
     fun shutdown() {
         gemini?.shutdown()

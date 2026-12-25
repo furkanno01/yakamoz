@@ -19,8 +19,9 @@ android {
         applicationId = "com.yakamoz.app"
         minSdk = 33
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.8.0"
+        versionCode = 9
+        versionName = "0.9.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -36,8 +37,13 @@ android {
     }
 
     buildTypes {
+        // Emülatörde (x86_64) Vosk'u da deneyebilmek için; yayın APK'sı yalnızca arm64
+        debug { ndk { abiFilters += "x86_64" } }
         release {
-            isMinifyEnabled = false
+            // Kullanılmayan kod atılır: APK küçülür, açılış hızlanır. Kod gizlenmez (proguard-rules.pro).
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -66,4 +72,7 @@ dependencies {
     implementation(libs.jna) { artifact { type = "aar" } }
 
     testImplementation(libs.junit)
+    // Emülatör/telefon testleri: gerçek Android üstünde uçtan uca (app/src/androidTest)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext)
 }

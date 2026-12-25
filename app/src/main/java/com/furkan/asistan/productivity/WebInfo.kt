@@ -4,8 +4,6 @@ import android.util.Xml
 import com.furkan.asistan.nlu.TurkishText
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import kotlin.math.roundToInt
 
@@ -13,11 +11,13 @@ import kotlin.math.roundToInt
 object WebInfo {
 
     private fun get(url: String): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 6000; c.readTimeout = 8000
-        c.setRequestProperty("User-Agent", "Yakamoz/1.0")
-        return try { c.inputStream.bufferedReader().readText() } finally { c.disconnect() }
+        val r = com.furkan.asistan.gemini.Http.get(url, mapOf("User-Agent" to "Yakamoz/1.0"))
+        if (r.code !in 200..299) throw java.io.IOException("HTTP ${r.code}")
+        return r.body
     }
+
+    private val places = java.util.concurrent.ConcurrentHashMap<String, Place>()
+    private val forecasts = java.util.concurrent.ConcurrentHashMap<Place, Pair<Long, JSONObject>>()
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -26,9 +26,11 @@ object WebInfo {
     data class Place(val name: String, val lat: Double, val lon: Double)
 
     fun geocode(city: String): Place? {
+        val key = TurkishText.foldForMatch(city)
+        places[key]?.let { return it }
         val j = JSONObject(get("https://geocoding-api.open-meteo.com/v1/search?count=1&language=tr&format=json&name=" + enc(city)))
         val r = j.optJSONArray("results")?.optJSONObject(0) ?: return null
-        return Place(r.getString("name"), r.getDouble("latitude"), r.getDouble("longitude"))
+        return Place(r.getString("name"), r.getDouble("latitude"), r.getDouble("longitude")).also { places[key] = it }
     }
 
     /** dayOffset: 0 bugün, 1 yarın, … (en fazla 6) */
@@ -37,12 +39,12 @@ object WebInfo {
     /** Metin + arayüz kartı verisi */
     fun weatherResult(city: String, dayOffset: Int): Pair<String, Map<String, String>?> {
         val p = geocode(city) ?: return "$city diye bir yer bulamadım." to null
-        val j = JSONObject(get(
+        val j = forecasts[p]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000 }?.second ?: JSONObject(get(
             "https://api.open-meteo.com/v1/forecast?latitude=${p.lat}&longitude=${p.lon}" +
                 "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m" +
                 "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
                 "&timezone=auto&forecast_days=7"
-        ))
+        )).also { forecasts[p] = System.currentTimeMillis() to it }
         val d = j.getJSONObject("daily")
         val i = dayOffset.coerceIn(0, 6)
         val max = d.getJSONArray("temperature_2m_max").getDouble(i).roundToInt()

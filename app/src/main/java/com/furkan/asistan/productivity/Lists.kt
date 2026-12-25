@@ -55,6 +55,9 @@ class ListStore(context: Context) {
         cur.remove(hit); save(m); return hit
     }
 
+    /** Yalnızca birebir aynı öğe (geri alma için; benzer başka öğe silinmesin) */
+    fun removeExact(list: String, item: String) { val m = load(); if (m[key(list)]?.remove(item) == true) save(m) }
+
     fun clear(list: String): Int {
         val m = load(); val k = key(list); val n = m[k]?.size ?: 0
         m.remove(k); save(m); return n

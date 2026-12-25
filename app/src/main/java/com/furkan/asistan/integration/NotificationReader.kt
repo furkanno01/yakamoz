@@ -150,7 +150,10 @@ class NotificationReader : NotificationListenerService() {
         /** fromName: kişi adı/takma ad sonucu (boş = herkes); app: "whatsapp" | "sms" | null */
         fun query(fromName: String?, app: String?, limit: Int = 5): List<Message> {
             val f = fromName?.takeIf { TurkishText.foldForMatch(it).isNotBlank() }
+            // Saatler önceki mesaj "yeni mesaj" diye okunmasın
+            val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000
             return recent.asSequence()
+                .filter { it.time >= cutoff }
                 .filter { app == null || it.appLabel.equals(app, true) }
                 // P0-7: kelime sınırlı eşleşme ("ali" → "Kalinli Alper" değil)
                 .filter { m -> f == null || MessageMatch.senderMatches(m.sender, f) }

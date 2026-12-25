@@ -84,14 +84,15 @@ fun IconChip(@DrawableRes icon: Int, label: String, onClick: () -> Unit, size: D
 /** "Hey Asistan dinliyor" göstergesi (nabız atan nokta) */
 @Composable
 fun StatusChip(text: String, active: Boolean) {
-    val tr = rememberInfiniteTransition(label = "ping")
-    val p by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "p")
+    // Nabız yalnızca dinleme açıkken çalışır (kapalıyken boşuna kare çizdirmesin)
+    val pulse = if (active) rememberInfiniteTransition(label = "ping").animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "p") else null
     Row(
         Modifier.clip(RoundedCornerShape(50)).background(G.Surface).padding(start = 12.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(Modifier.size(8.dp).drawBehind {
             val col = if (active) G.Mint else G.TextFaint
+            val p = pulse?.value ?: 0f
             if (active) drawCircle(col.copy(alpha = (1f - p) * 0.6f), radius = size.minDimension / 2 + p * 8.dp.toPx())
             drawCircle(col)
         })
@@ -193,11 +194,12 @@ fun Pill(text: String, bg: Color, fg: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun MusicCard(card: Map<String, String>, source: String, onPause: () -> Unit) {
-    val tr = rememberInfiniteTransition(label = "eq")
-    val e1 by tr.animateFloat(0.3f, 1f, infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "e1")
-    val e2 by tr.animateFloat(1f, 0.35f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "e2")
-    val e3 by tr.animateFloat(0.4f, 0.95f, infiniteRepeatable(tween(380), RepeatMode.Reverse), label = "e3")
+fun MusicCard(card: Map<String, String>, source: String, live: Boolean, onPause: () -> Unit) {
+    // Yalnızca son müzik kartı hareket eder; geçmişte kalanlar durur
+    val tr = if (live) rememberInfiniteTransition(label = "eq") else null
+    val s1 = tr?.animateFloat(0.3f, 1f, infiniteRepeatable(tween(450), RepeatMode.Reverse), label = "e1")
+    val s2 = tr?.animateFloat(1f, 0.35f, infiniteRepeatable(tween(520), RepeatMode.Reverse), label = "e2")
+    val s3 = tr?.animateFloat(0.4f, 0.95f, infiniteRepeatable(tween(380), RepeatMode.Reverse), label = "e3")
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(G.Surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
@@ -206,6 +208,7 @@ fun MusicCard(card: Map<String, String>, source: String, onPause: () -> Unit) {
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(Modifier.size(26.dp, 22.dp)) {
+                    val e1 = s1?.value ?: 0.6f; val e2 = s2?.value ?: 0.9f; val e3 = s3?.value ?: 0.45f
                     listOf(e1, e2, e3, (e1 + e2) / 2).forEachIndexed { i, h ->
                         val x = 3f + i * (size.width / 4f)
                         drawLine(G.Mint, Offset(x, size.height), Offset(x, size.height * (1f - h)), strokeWidth = 4.dp.toPx() * 0.9f, cap = StrokeCap.Round)
@@ -221,6 +224,31 @@ fun MusicCard(card: Map<String, String>, source: String, onPause: () -> Unit) {
                 contentAlignment = Alignment.Center
             ) { Icon(painterResource(R.drawable.ic_pause), "Duraklat", tint = G.Bg, modifier = Modifier.size(18.dp)) }
         }
+        SourceLabel(source)
+    }
+}
+
+/** "Hangisi?" kartı: aynı ada uyan kişiler; dokun ya da "ikincisi" de */
+@Composable
+fun ChoiceCard(text: String, options: List<String>, live: Boolean, source: String, onPick: (String) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(G.Surface).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(if (live) "Hangisi?" else text, fontSize = if (live) 17.sp else 15.sp, fontWeight = FontWeight.SemiBold, color = G.Text)
+        if (live) options.forEachIndexed { i, name ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(G.SurfaceHigh)
+                    .clickable(role = Role.Button, onClickLabel = name) { onPick(name) }.padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(Modifier.size(30.dp).clip(CircleShape).background(G.LilacBg), contentAlignment = Alignment.Center) {
+                    Text("${i + 1}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = G.Lilac)
+                }
+                Text(name, Modifier.weight(1f), fontSize = 16.sp, color = G.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (live) Text("Dokun ya da \"ikincisi\" de", fontSize = 12.sp, color = G.TextMuted)
         SourceLabel(source)
     }
 }

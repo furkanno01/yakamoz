@@ -14,7 +14,7 @@ Yakamoz; telefonunu sesle yönetmeni, sohbet etmeni ve günlük işlerini hallet
 |---|---|
 | 📞 Arama ve mesaj | "Annemi ara", "Ahmet'e WhatsApp'tan geliyorum yaz", "Son mesajları oku" |
 | 🎵 Müzik | "Spotify'dan Tarkan çal", "Sonraki şarkı", "Sesi yüzde 30 yap" |
-| ⏰ Alarm ve hatırlatma | "Yarın 7'ye alarm kur", "10 dakika sonra keki hatırlat", "Alarmı kapat" |
+| ⏰ Alarm ve hatırlatma | "Yarın 7'ye alarm kur", "10 dakika sonra keki hatırlat", "Her akşam 9'da ilacı hatırlat", "Alarmı kapat" |
 | 📝 Liste, not, takvim | "Alışveriş listesine süt ekle", "Bugün takvimimde ne var" |
 | 🌤️ Bilgi | "Hava nasıl", "Haberleri oku", "Dolar kaç", "Maç kaç kaç" (web araması) |
 | 🔔 Bildirimler | "Bildirimlerimi özetle" |
@@ -22,9 +22,11 @@ Yakamoz; telefonunu sesle yönetmeni, sohbet etmeni ve günlük işlerini hallet
 | 🧠 Hafıza ve rutinler | "Bunu hatırla: …", "İyi geceler dediğimde alarmı 7'ye kur" |
 | ⚡ Olay rutinleri | "Kulaklığı takınca müzik çal", "Şarja takınca alarmı kur", "Arabaya binince eve yol tarifi ver" |
 | 🚗 Sürüş modu ve Android Auto | Kısa cevaplar, gelen mesajı sorma, Android Auto'da Yakamoz'a mesajla komut |
+| 🧮 Anında, internetsiz | "2450'nin yüzde 18'i kaç", "1200 TL'ye KDV ekle", "Yılbaşına kaç gün kaldı", "Yazı tura at" |
+| ↩️ Geri al | "Geri al" (liste, not, hatırlatma, ses, parlaklık, hafıza), "Tekrar et" |
 | 💬 Sohbet | Fıkra, tarif, hesap, tavsiye… |
 
-Ayrıca: "Hey Yakamoz" ile uyandırma (çevrimdışı), yan tuş / kulaklık tuşu / hızlı ayarlar düğmesi, ana ekran widget'ı ve "Neler yapabilirsin?" komutu.
+Ayrıca: "Hey Yakamoz" ile uyandırma (çevrimdışı), yan tuş / kulaklık tuşu / hızlı ayarlar düğmesi, ana ekran widget'ı, başka uygulamadayken ekranın altında beliren konuşma balonu ve "Neler yapabilirsin?" komutu.
 
 ## 🔒 Gizlilik
 

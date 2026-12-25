@@ -7,9 +7,7 @@ import com.furkan.asistan.tools.ToolResult
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 
 /**
  * Groq (OpenAI uyumlu chat completions + tool calling). Ücretsiz planı Gemini'den çok daha yüksek
@@ -60,6 +58,7 @@ class GroqClient(
             }
             // Asistan mesajını (tool_calls ile) konuşmaya ekle
             messages.put(JSONObject().put("role", "assistant").put("content", msg.optString("content", "")).put("tool_calls", calls))
+            val executed = mutableListOf<Pair<String, ToolResult>>()
             for (i in 0 until calls.length()) {
                 val c = calls.getJSONObject(i)
                 val fn = c.getJSONObject("function")
@@ -70,10 +69,12 @@ class GroqClient(
                 val r = execute(call)
                 Log.i(TAG, "groq araç: $name -> ${r.success}")
                 (if (r.success) done else failed) += r.message
+                executed += name to r
                 messages.put(JSONObject().put("role", "tool").put("tool_call_id", c.getString("id")).put("name", name)
                     .put("content", JSONObject().put("success", r.success).put("result", r.message).toString()))
             }
             if (shouldStop()) return GeminiClient.Answer("", model)
+            if (it == 0) com.furkan.asistan.tools.DirectReply.text(userText, executed)?.let { t -> return GeminiClient.Answer(t, model) }
         }
         return GeminiClient.Answer(summary(done, failed, ""), model)
     }
@@ -121,33 +122,26 @@ class GroqClient(
     }
 
     private fun post(key: String, body: JSONObject, deadline: Long): JSONObject {
-        val c = URL(ENDPOINT).openConnection() as HttpURLConnection
         try {
-            c.requestMethod = "POST"
-            c.connectTimeout = 5_000
-            c.readTimeout = (deadline - System.currentTimeMillis()).coerceIn(3_000L, 10_000L).toInt()
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("Authorization", "Bearer $key")
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
-            val code = c.responseCode
-            if (code != 200) {
-                val err = runCatching { c.errorStream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
-                Log.w(TAG, "Groq HTTP $code: ${err.take(200)}")
-                throw GeminiClient.RetriableException(code, "HTTP $code")
+            val r = Http.postJson(ENDPOINT, mapOf("Authorization" to "Bearer $key"), body.toString(),
+                5_000, (deadline - System.currentTimeMillis()).coerceIn(3_000L, 10_000L).toInt())
+            if (r.code != 200) {
+                Log.w(TAG, "Groq HTTP ${r.code}: ${r.body.take(200)}")
+                throw GeminiClient.RetriableException(r.code, "HTTP ${r.code}")
             }
-            return JSONObject(c.inputStream.bufferedReader().readText())
+            return JSONObject(r.body)
         } catch (e: SocketTimeoutException) {
             throw GeminiClient.RetriableException(504, "zaman aşımı")
         } catch (e: IOException) {
             if (e is GeminiClient.GeminiException) throw e
             throw GeminiClient.RetriableException(0, e.message ?: "bağlantı")
-        } finally { c.disconnect() }
+        }
     }
 
     companion object {
         private const val TAG = "Asistan"
-        private const val ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+        const val ORIGIN = "https://api.groq.com"
+        private const val ENDPOINT = "$ORIGIN/openai/v1/chat/completions"
         @Volatile private var workingModel: String? = null
         val MODELS = listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b")
     }

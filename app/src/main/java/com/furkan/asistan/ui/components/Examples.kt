@@ -23,7 +23,7 @@ object Examples {
         "\"Notlarımı oku\"", "\"Bugün takvimimde ne var\"", "\"Cuma 3'te toplantı ekle\"", "\"Pazar annemi aramayı hatırlat\"",
         "\"Yarın sabah 6.30'a alarm\"", "\"Çay demlenince haber ver, 7 dakika\"", "\"Alarmı kapat\"",
         "\"Yapılacaklar listesine boya al ekle\"", "\"20 dakika sonra fırını hatırlat\"", "\"Haftaya salı randevuyu hatırlat\"",
-        "\"Bu akşam 9'da diziyi hatırlat\"", "\"Listeden ekmeği sil\"",
+        "\"Bu akşam 9'da diziyi hatırlat\"", "\"Listeden ekmeği sil\"", "\"Her akşam 9'da ilacı hatırlat\"", "\"Hafta içi 7'de uyan diye hatırlat\"",
     )
     val DISCOVER = listOf(
         "Tüm yeteneklerimi gör", "\"Hava nasıl\" diye sor", "\"Annemi ara\" de", "\"Feneri aç\" de", "\"Bana fıkra anlat\"",
@@ -33,6 +33,6 @@ object Examples {
         "\"Bana bir bilmece sor\"", "\"Kısa bir masal anlat\"", "\"İngilizcede 'kelebek' ne demek\"",
         "\"Bunu hatırla: araba muayenesi Mart'ta\"", "\"Wi-Fi ayarlarını aç\"", "\"Altın gramı ne kadar\"",
         "\"Bursa'da gezilecek yerler\"", "\"Akşam ne pişirsem\"", "\"Bana motivasyon ver\"", "\"Instagram'ı aç\"",
-        "\"Bugün ayın kaçı\"", "\"En yakın eczane\"",
+        "\"Bugün ayın kaçı\"", "\"Yazı tura at\"", "\"Zar at\"", "\"Geri al\"", "\"1200 TL'ye KDV ekle\"", "\"Tekrar et\"", "\"En yakın eczane\"",
     )
 }

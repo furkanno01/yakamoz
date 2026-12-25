@@ -9,6 +9,8 @@ coroutines = "1.10.2"
 junit = "4.13.2"
 vosk = "0.3.47"
 jna = "5.13.0"
+testRunner = "1.7.0"
+testExt = "1.3.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -22,6 +24,8 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 vosk-android = { group = "com.alphacephei", name = "vosk-android", version.ref = "vosk" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "testRunner" }
+androidx-test-ext = { group = "androidx.test.ext", name = "junit", version.ref = "testExt" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

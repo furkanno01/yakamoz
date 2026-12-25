@@ -59,34 +59,44 @@ class SpeechInput(private val context: Context) {
     /**
      * Dinlemeye başla. Tanıyıcı turlar arasında yeniden kullanılır: her turda yok edip yenisini kurmak
      * Google servisinin bağlantıyı koparmasına (hata 11) yol açıyordu. Yine de bağlantı koparsa
-     * tanıyıcı bir kez sıfırdan kurulup tekrar denenir.
+     * tanıyıcı sıfırdan kurulup en çok iki kez tekrar denenir.
      */
     fun start(listener: Listener) {
         main.removeCallbacksAndMessages(null)
+        val g = ++generation
         recognizer?.let { runCatching { it.cancel() } }
         routeToHeadsetMic()
-        begin(listener, retried = false)
+        begin(listener, 0, g)
     }
 
-    private fun begin(listener: Listener, retried: Boolean) {
+    /** Her start/stop ile artar: iptal edilmiş turdan geç gelen geri çağrılar yok sayılır (yoksa mikrofon kendi kendine açılabiliyordu). */
+    private var generation = 0
+
+    private fun begin(listener: Listener, attempt: Int, g: Int) {
+        if (g != generation) return
+        var ready = false
         val r = recognizer ?: SpeechRecognizer.createSpeechRecognizer(context).also { recognizer = it }
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                if (g != generation) return
+                ready = true
                 earcon.listening() // "hıhı": artık konuşabilirsin
                 listener.onReady()
             }
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) = listener.onLevel(rmsdB)
+            override fun onRmsChanged(rmsdB: Float) { if (g == generation) listener.onLevel(rmsdB) }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (g != generation) return
                 partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()?.let { listener.onPartial(it) }
             }
 
             override fun onResults(results: Bundle?) {
+                if (g != generation) return
                 releaseHeadsetMic()
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (text.isNullOrBlank()) listener.onError("Bir şey duyamadım.", silence = true)
@@ -94,12 +104,13 @@ class SpeechInput(private val context: Context) {
             }
 
             override fun onError(error: Int) {
-                Log.i(TAG, "STT hata kodu $error" + if (retried) " (yeniden denemeden sonra)" else "")
-                // Servis bağlantısı koptu / tanıyıcı takıldı: sıfırdan kurup bir kez daha dene
-                if (!retried && error in RETRYABLE) {
+                if (g != generation) return
+                Log.i(TAG, "STT hata kodu $error" + if (attempt > 0) " ($attempt. yeniden denemeden sonra)" else "")
+                // Servis bağlantısı koptu / tanıyıcı takıldı: sıfırdan kurup en çok iki kez daha dene
+                if (attempt < 2 && (error in RETRYABLE || (!ready && error == SpeechRecognizer.ERROR_NO_MATCH))) {
                     recognizer?.let { runCatching { it.destroy() } }
                     recognizer = null
-                    main.postDelayed({ begin(listener, retried = true) }, 350)
+                    main.postDelayed({ begin(listener, attempt + 1, g) }, if (attempt == 0) 200L else 600L)
                     return
                 }
                 releaseHeadsetMic()
@@ -119,6 +130,7 @@ class SpeechInput(private val context: Context) {
 
     /** Dinlemeyi bırak; tanıyıcı bir sonraki tur için açık kalır. */
     fun stop() {
+        generation++
         main.removeCallbacksAndMessages(null)
         releaseHeadsetMic()
         recognizer?.let { runCatching { it.cancel() } }

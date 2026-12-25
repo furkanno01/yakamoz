@@ -38,6 +38,9 @@ data class SettingsState(
     val wakePhrase: String = "",
     val wakeStatus: String? = null,
     val userName: String = "",
+    val homeCity: String = "",
+    /** Daha önce açık olan erişilebilirlik izni kapanmış (Android bazen güncellemeden sonra kapatır) */
+    val accessibilityLost: Boolean = false,
 )
 
 data class UiState(
@@ -47,7 +50,6 @@ data class UiState(
     val messages: List<ChatMessage> = emptyList(),
     val s: SettingsState = SettingsState(),
     val pendingQuestion: String? = null,
-    val level: Float = 0f,
     val hasImage: Boolean = false,
 )
 
@@ -65,8 +67,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val _settings = MutableStateFlow(SettingsState())
 
     val state: StateFlow<UiState> = combine(engine.state, _settings) { c: ConversationState, s: SettingsState ->
-        UiState(c.phase, c.sessionActive, c.partial, c.messages, s, c.pendingQuestion, c.level, c.hasImage)
+        UiState(c.phase, c.sessionActive, c.partial, c.messages, s, c.pendingQuestion, c.hasImage)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState())
+
+    /** Mikrofon seviyesi: yalnızca küre okur, ekranın geri kalanı yeniden çizilmez */
+    val level: StateFlow<Float> = engine.level
 
     init {
         refreshSettings()
@@ -97,6 +102,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private var backgroundAt = 0L
     fun onAppBackground() { backgroundAt = System.currentTimeMillis() }
     fun onAppForeground() {
+        val on = com.furkan.asistan.integration.AssistantAccessibilityService.isEnabled(getApplication())
+        if (on) settings.accessibilitySeen = true
+        _settings.update { it.copy(accessibilityLost = !on && settings.accessibilitySeen) }
         if (backgroundAt != 0L && System.currentTimeMillis() - backgroundAt > 2 * 60_000 && engine.state.value.phase == com.furkan.asistan.conversation.Phase.IDLE) showChat.value = false
         backgroundAt = 0L
     }
@@ -212,6 +220,20 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         refreshSettings()
     }
 
+    fun dismissAccessibilityWarning() { settings.accessibilitySeen = false; _settings.update { it.copy(accessibilityLost = false) } }
+
+    fun saveHomeCity(city: String) { settings.homeCity = city.trim().replaceFirstChar { it.titlecase(java.util.Locale.forLanguageTag("tr-TR")) }; refreshSettings() }
+
+    /** Sorun bildir: günlük dosyasını hazırla, paylaşım ekranını aç */
+    fun shareLog(open: (android.content.Intent) -> Unit) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            runCatching { withContext(Dispatchers.IO) { com.furkan.asistan.support.Diagnostics.collect(app) } }
+                .onSuccess { open(com.furkan.asistan.support.Diagnostics.shareIntent(app, it)) }
+                .onFailure { Log.w(TAG, "günlük hazırlanamadı", it) }
+        }
+    }
+
     fun saveUserName(name: String) { settings.userName = name; refreshSettings() }
 
     fun saveWakePhrase(phrase: String) {
@@ -222,11 +244,17 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         if (settings.wakeEnabled && voskModel.isReady()) restartWakeService() else refreshSettings()
     }
 
-    private fun refreshSettings() = _settings.update {
+    private fun refreshSettings() {
+        refreshPlain()
+        // Anahtar çözme (Android Keystore) 50-300 ms sürebilir; ana thread'de yapılınca açılış takılıyordu
+        viewModelScope.launch(Dispatchers.IO) {
+            val a = AppSettings.mask(settings.apiKey); val g = AppSettings.mask(settings.groqKey); val c = AppSettings.mask(settings.claudeKey)
+            _settings.update { it.copy(apiKeyMasked = a, groqKeyMasked = g, claudeKeyMasked = c) }
+        }
+    }
+
+    private fun refreshPlain() = _settings.update {
         it.copy(
-            apiKeyMasked = AppSettings.mask(if (settings.hasApiKey) settings.apiKey else null),
-            groqKeyMasked = AppSettings.mask(settings.groqKey),
-            claudeKeyMasked = AppSettings.mask(settings.claudeKey),
             claudeModel = settings.claudeModel,
             model = settings.model,
             ttsEngine = settings.ttsEngine,
@@ -235,6 +263,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             wakeEnabled = settings.wakeEnabled,
             wakePhrase = settings.wakePhrase,
             userName = settings.userName,
+            homeCity = settings.homeCity,
         )
     }
 }

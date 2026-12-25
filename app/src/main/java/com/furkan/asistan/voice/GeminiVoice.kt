@@ -7,8 +7,6 @@ import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -41,7 +39,9 @@ class GeminiVoice(private val apiKey: () -> String?, private val voice: String) 
             var playedAny = false
             for ((i, f) in futures.withIndex()) {
                 if (gen != generation.get()) { futures.forEach { it.cancel(true) }; onDone(true); return@execute }
-                val pcm = runCatching { f.get(25, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+                val pcm = runCatching { f.get(if (playedAny) 15L else TOTAL_MS / 1000 + 1, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+                // Beklerken durdurulduysa sistem sesine düşme (susturulan cümle yeniden okunuyordu)
+                if (gen != generation.get()) { futures.forEach { it.cancel(true) }; onDone(true); return@execute }
                 if (pcm == null) {
                     futures.forEach { it.cancel(true) }
                     // Hiç okunamadıysa sistem sesine düş; yarıda kaldıysa kalanını sistem okusun diye false
@@ -68,11 +68,14 @@ class GeminiVoice(private val apiKey: () -> String?, private val voice: String) 
     fun shutdown() { stop(); io.shutdownNow(); synthPool.shutdownNow(); runCatching { track?.release() } }
 
     private fun synth(text: String): ByteArray? {
+        if (System.currentTimeMillis() < cooldownUntil) return null
         val key = apiKey() ?: return null
+        val deadline = System.currentTimeMillis() + TOTAL_MS
         val models = listOfNotNull(workingModel) + MODELS
         for (m in models.distinct()) {
             val t0 = System.currentTimeMillis()
-            val r = runCatching { request(key, m, text) }
+            if (deadline - t0 < 1_500) break
+            val r = runCatching { request(key, m, text, (deadline - t0).toInt()) }
             r.getOrNull()?.let {
                 workingModel = m
                 Log.i(TAG, "Gemini ses $m/$voice ${System.currentTimeMillis() - t0} ms, ${it.size / 48} ms ses")
@@ -80,10 +83,15 @@ class GeminiVoice(private val apiKey: () -> String?, private val voice: String) 
             }
             Log.w(TAG, "Gemini ses $m başarısız: ${r.exceptionOrNull()?.message}")
         }
+        // Kota dolmuş ya da internet zayıf: birkaç dakika boyunca her cümlede yeniden bekletme, telefon sesi okusun
+        if (!Thread.currentThread().isInterrupted) cooldownUntil = System.currentTimeMillis() + COOLDOWN_MS
         return null
     }
 
-    private fun request(key: String, model: String, text: String): ByteArray {
+    @Volatile private var cooldownUntil = 0L
+    fun resetCooldown() { cooldownUntil = 0L }
+
+    private fun request(key: String, model: String, text: String, timeoutMs: Int): ByteArray {
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(
                 JSONObject().put("text", text)))))
@@ -91,18 +99,13 @@ class GeminiVoice(private val apiKey: () -> String?, private val voice: String) 
                 .put("responseModalities", JSONArray().put("AUDIO"))
                 .put("speechConfig", JSONObject().put("voiceConfig", JSONObject().put("prebuiltVoiceConfig",
                     JSONObject().put("voiceName", voice)))))
-        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection
-        try {
-            c.requestMethod = "POST"; c.connectTimeout = 6000; c.readTimeout = 12000; c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("x-goog-api-key", key)
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
-            if (c.responseCode != 200) throw IllegalStateException("HTTP ${c.responseCode}")
-            val j = JSONObject(c.inputStream.bufferedReader().readText())
-            val data = j.getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
-                .getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData").getString("data")
-            return trimSilenceAndNoise(Base64.decode(data, Base64.DEFAULT))
-        } finally { c.disconnect() }
+        val r = com.furkan.asistan.gemini.Http.postJson(
+            "${com.furkan.asistan.gemini.GeminiClient.ORIGIN}/v1beta/models/$model:generateContent",
+            mapOf("x-goog-api-key" to key), body.toString(), 4_000, timeoutMs)
+        if (r.code != 200) throw IllegalStateException("HTTP ${r.code}")
+        val data = JSONObject(r.body).getJSONArray("candidates").getJSONObject(0).getJSONObject("content")
+            .getJSONArray("parts").getJSONObject(0).getJSONObject("inlineData").getString("data")
+        return trimSilenceAndNoise(Base64.decode(data, Base64.DEFAULT))
     }
 
     /**
@@ -190,6 +193,9 @@ class GeminiVoice(private val apiKey: () -> String?, private val voice: String) 
 
     companion object {
         private const val TAG = "Asistan"
+        /** İlk ses en çok bu kadar beklenir; sonra telefonun kendi sesi okur */
+        private const val TOTAL_MS = 9_000L
+        private const val COOLDOWN_MS = 3 * 60_000L
 
         /**
          * Metni okunacak parçalara böler: cümle sonlarından; çok kısa cümleler birleştirilir (≥40 karakter),

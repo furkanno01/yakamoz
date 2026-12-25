@@ -7,9 +7,7 @@ import com.furkan.asistan.tools.ToolResult
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 
 /**
  * Claude (Anthropic Messages API + araç kullanımı). Kullandıkça öde; anahtar Console'dan alınır.
@@ -20,7 +18,8 @@ import java.net.URL
 class ClaudeClient(
     private val apiKeyProvider: () -> String?,
     private val modelProvider: () -> String,
-    private val systemText: (String) -> String,
+    /** (değişmeyen istem, bu soruya özel ek: tarih, kişisel bağlam) — değişmeyen kısım önbelleğe alınır */
+    private val systemParts: (String) -> Pair<String, String>,
 ) {
     fun run(
         userText: String,
@@ -34,7 +33,10 @@ class ClaudeClient(
         val model = modelProvider()
         val start = System.currentTimeMillis()
 
-        val system = JSONArray().put(JSONObject().put("type", "text").put("text", systemText(userText)))
+        val (fixed, dynamic) = systemParts(userText)
+        val system = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", fixed).put("cache_control", JSONObject().put("type", "ephemeral")))
+            .put(JSONObject().put("type", "text").put("text", dynamic))
         val tools = buildTools()
 
         // Claude'da mesajlar user/assistant sırayla gitmeli; art arda aynı rol gelirse birleştir
@@ -70,18 +72,21 @@ class ClaudeClient(
             }
             messages.put(JSONObject().put("role", "assistant").put("content", content))
             val results = JSONArray()
+            val executed = mutableListOf<Pair<String, ToolResult>>()
             for (u in uses) {
                 val input = u.optJSONObject("input") ?: JSONObject()
                 val map = input.keys().asSequence().associateWith { k -> input.get(k).takeIf { it != JSONObject.NULL } }
                 val r = execute(ToolCall(u.getString("name"), map))
                 Log.i(TAG, "claude araç: ${u.getString("name")} -> ${r.success}")
                 (if (r.success) done else failed) += r.message
+                executed += u.getString("name") to r
                 results.put(JSONObject().put("type", "tool_result").put("tool_use_id", u.getString("id"))
                     .put("content", JSONObject().put("success", r.success).put("result", r.message).toString())
                     .apply { if (!r.success) put("is_error", true) })
             }
             messages.put(JSONObject().put("role", "user").put("content", results))
             if (shouldStop()) return GeminiClient.Answer("", model)
+            if (it == 0) com.furkan.asistan.tools.DirectReply.text(userText, executed)?.let { t -> return GeminiClient.Answer(t, model) }
         }
         return GeminiClient.Answer(summary(done, failed, ""), model)
     }
@@ -161,47 +166,41 @@ class ClaudeClient(
         (done + failed.map { "Yapamadım: $it" } + listOf(tail)).filter { it.isNotBlank() }.joinToString(" ")
 
     private fun post(key: String, body: JSONObject, deadline: Long): JSONObject {
-        val c = URL(ENDPOINT).openConnection() as HttpURLConnection
         try {
-            c.requestMethod = "POST"
-            c.connectTimeout = 5_000
-            c.readTimeout = (deadline - System.currentTimeMillis()).coerceIn(4_000L, 20_000L).toInt()
-            c.doOutput = true
-            c.setRequestProperty("content-type", "application/json")
-            c.setRequestProperty("x-api-key", key)
-            c.setRequestProperty("anthropic-version", "2023-06-01")
-            c.outputStream.use { it.write(body.toString().toByteArray()) }
-            val code = c.responseCode
-            if (code != 200) {
-                val err = runCatching { c.errorStream?.bufferedReader()?.readText() }.getOrNull().orEmpty()
-                Log.w(TAG, "Claude HTTP $code: ${err.take(300)}")
-                throw GeminiClient.GeminiException(when (code) {
+            val r = Http.postJson(ENDPOINT, mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01"), body.toString(),
+                5_000, (deadline - System.currentTimeMillis()).coerceIn(4_000L, 20_000L).toInt())
+            if (r.code != 200) {
+                Log.w(TAG, "Claude HTTP ${r.code}: ${r.body.take(300)}")
+                throw GeminiClient.GeminiException(when (r.code) {
                     401 -> "Claude anahtarı geçersiz."
                     402, 403 -> "Claude hesabında bakiye yok ya da erişim kapalı."
+                    404 -> "Seçili Claude modeli bulunamadı; Ayarlar'dan başka bir model seç."
                     429 -> "Claude kullanım sınırı doldu."
-                    400 -> if (err.contains("credit", true)) "Claude bakiyesi bitmiş." else "Claude isteği reddetti."
+                    400 -> if (r.body.contains("credit", true)) "Claude bakiyesi bitmiş." else "Claude isteği reddetti."
+                    529 -> "Claude şu an çok yoğun."
                     else -> "Claude şu an yanıt vermiyor."
                 })
             }
-            return JSONObject(c.inputStream.bufferedReader().readText())
+            return JSONObject(r.body)
         } catch (e: GeminiClient.GeminiException) {
             throw e
         } catch (e: SocketTimeoutException) {
             throw GeminiClient.GeminiException("Claude zaman aşımına uğradı.")
         } catch (e: IOException) {
             throw GeminiClient.GeminiException("Claude'a bağlanılamadı.")
-        } finally { c.disconnect() }
+        }
     }
 
     companion object {
         private const val TAG = "Asistan"
-        private const val ENDPOINT = "https://api.anthropic.com/v1/messages"
+        const val ORIGIN = "https://api.anthropic.com"
+        private const val ENDPOINT = "$ORIGIN/v1/messages"
         const val DEFAULT_MODEL = "claude-haiku-5-5"
         /** model kimliği → ekranda görünen ad ve kısa açıklama */
         val MODELS = listOf(
             Triple("claude-haiku-5-5", "Haiku 5.5", "En hızlı ve en ucuz · önerilen"),
-            Triple("claude-sonnet-5-5", "Sonnet 5.5", "Daha akıllı · ~20 kat pahalı"),
-            Triple("claude-opus-5-5", "Opus 5.5", "En güçlü · en pahalı"),
+            Triple("claude-sonnet-5-6", "Sonnet 5.6", "Daha akıllı · belirgin daha pahalı"),
+            Triple("claude-opus-5-6", "Opus 5.6", "En güçlü · en pahalı"),
         )
     }
 }

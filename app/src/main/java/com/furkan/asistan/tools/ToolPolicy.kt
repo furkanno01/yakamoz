@@ -59,11 +59,13 @@ object ToolPolicy {
 /** P2-1: loglarda mesaj içeriği/alıcı görünmesin. */
 object LogMask {
     private val MESSAGE_TOOLS = setOf("send_whatsapp_message", "reply_message")
+    /** Çıktısında kişi adı/mesaj geçen araçlar */
+    private val PRIVATE_RESULTS = MESSAGE_TOOLS + setOf("read_messages", "summarize_notifications", "list_memory", "read_calendar", "call_contact")
 
     fun args(call: ToolCall): String =
         if (call.name in MESSAGE_TOOLS) call.args.mapValues { (k, v) -> if (k == "message") "<${v?.toString()?.length ?: 0} karakter>" else "***" }.toString()
         else call.args.toString()
 
     fun result(toolName: String, message: String): String =
-        if (toolName == "read_messages") "<${message.length} karakter>" else message
+        if (toolName in PRIVATE_RESULTS) "<${message.length} karakter>" else message
 }
