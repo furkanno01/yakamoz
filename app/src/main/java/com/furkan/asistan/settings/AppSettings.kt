@@ -144,6 +144,11 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("acc_seen", false)
         set(v) = prefs.edit().putBoolean("acc_seen", v).apply()
 
+    /** Alarmları Yakamoz çalar (erişilebilirlik gerekmez); kapalıysa telefonun Saat uygulamasına kurulur */
+    var ownAlarms: Boolean
+        get() = prefs.getBoolean("own_alarms", true)
+        set(v) = prefs.edit().putBoolean("own_alarms", v).apply()
+
     /** Başka uygulamadayken konuşma balonu göster */
     var floatingOrb: Boolean
         get() = prefs.getBoolean("floating_orb", true)

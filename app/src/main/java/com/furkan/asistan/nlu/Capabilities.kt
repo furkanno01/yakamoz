@@ -8,7 +8,7 @@ object Capabilities {
     val GROUPS = listOf(
         Group("phone", "Arama ve mesaj", listOf("Annemi ara", "Ahmet'e WhatsApp'tan geliyorum yaz", "Son mesajları oku")),
         Group("music", "Müzik ve medya", listOf("Spotify'dan Tarkan çal", "Durdur / sonraki şarkı", "Sesi yüzde 50 yap")),
-        Group("time", "Alarm ve hatırlatma", listOf("Yarın 7'ye alarm kur", "10 dakika sonra keki hatırlat", "Her akşam 9'da ilacı hatırlat")),
+        Group("time", "Alarm ve hatırlatma", listOf("Hafta içi 7'ye alarm kur", "10 dakika sonra keki hatırlat", "Her akşam 9'da ilacı hatırlat")),
         Group("lists", "Liste, not, takvim", listOf("Alışveriş listesine süt ekle", "Not al: …", "Bugün takvimimde ne var")),
         Group("info", "Bilgi", listOf("Hava nasıl", "Haberleri oku", "2450'nin yüzde 18'i kaç")),
         Group("device", "Telefon kontrolü", listOf("Feneri aç", "Parlaklığı artır", "Geri al")),

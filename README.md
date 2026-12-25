@@ -14,7 +14,7 @@ Yakamoz; telefonunu sesle yönetmeni, sohbet etmeni ve günlük işlerini hallet
 |---|---|
 | 📞 Arama ve mesaj | "Annemi ara", "Ahmet'e WhatsApp'tan geliyorum yaz", "Son mesajları oku" |
 | 🎵 Müzik | "Spotify'dan Tarkan çal", "Sonraki şarkı", "Sesi yüzde 30 yap" |
-| ⏰ Alarm ve hatırlatma | "Yarın 7'ye alarm kur", "10 dakika sonra keki hatırlat", "Her akşam 9'da ilacı hatırlat", "Alarmı kapat" |
+| ⏰ Alarm ve hatırlatma | "Yarın 7'ye alarm kur", "Hafta içi 6 buçukta uyandır", "Alarmı ertele", "10 dakika sonra keki hatırlat", "Her akşam 9'da ilacı hatırlat", "Alarmı kapat" |
 | 📝 Liste, not, takvim | "Alışveriş listesine süt ekle", "Bugün takvimimde ne var" |
 | 🌤️ Bilgi | "Hava nasıl", "Haberleri oku", "Dolar kaç", "Maç kaç kaç" (web araması) |
 | 🔔 Bildirimler | "Bildirimlerimi özetle" |
@@ -35,7 +35,7 @@ Ayrıca: "Hey Yakamoz" ile uyandırma (çevrimdışı), yan tuş / kulaklık tu�
 - Yapay zekâya yalnızca anlaşılamayan cümle, son birkaç mesaj ve **soruyla ilgili** hafıza kayıtları gider. Telefon numaraları gönderilmez.
 - API anahtarları telefonda **Android Keystore ile şifreli** saklanır; kodda ya da depoda anahtar yoktur.
 - Mesaj göndermek, kayıt silmek gibi işlemler **30 saniyelik sesli/ekran onayı** ister.
-- Erişilebilirlik izni yalnızca Saat, WhatsApp ve Spotify uygulamalarında, yalnızca komut verdiğinde kullanılır.
+- Erişilebilirlik izni isteğe bağlıdır: yalnızca WhatsApp'ta ilk mesajı göndermek, Spotify'da şarkı seçmek ve Saat uygulamasındaki eski alarmları kapatmak için, yalnızca komut verdiğinde kullanılır. Yakamoz'un kendi alarmları için gerekmez.
 - Konuşma geçmişi saklama süresi ayarlanabilir (hiç / 1 hafta / 1 ay). Okunan mesaj içerikleri diske yazılmaz.
 
 Ayrıntılar: [docs/SECURITY.md](docs/SECURITY.md)

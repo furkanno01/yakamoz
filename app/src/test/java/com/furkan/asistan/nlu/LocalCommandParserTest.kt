@@ -66,7 +66,7 @@ class LocalCommandParserTest {
     }
 
     @Test fun alarm() {
-        assertEquals(mapOf("hour" to 7, "minute" to 0), one("yarın 7'de alarm kur").args)
+        assertEquals(mapOf("hour" to 7, "minute" to 0, "day" to "tomorrow"), one("yarın 7'de alarm kur").args)
         assertEquals(mapOf("hour" to 7, "minute" to 30), one("yedi buçukta alarm kur").args)
         assertEquals(mapOf("hour" to 6, "minute" to 45), one("alarm kur 6:45").args)
         assertEquals(mapOf("hour" to 20, "minute" to 0), one("akşam sekizde beni uyandır").args)
@@ -341,7 +341,7 @@ class LocalCommandParserTest {
         assertEquals(mapOf("hour" to 11, "minute" to 0), one("öğlen 11'de alarm kur").args)
         assertEquals(mapOf("hour" to 13, "minute" to 0), one("öğlen 1'de alarm kur").args)
         assertTrue(p.parse("alarmı 7'den 8'e al").calls.isEmpty())
-        assertTrue(p.parse("1 saat sonra alarm kur").calls.isEmpty())
+        assertEquals(ToolCall("set_alarm", mapOf("in_minutes" to 60)), one("1 saat sonra alarm kur"))
         assertEquals(ToolCall("cancel_alarm", mapOf("hour" to 19, "minute" to 30)), one("akşam 7 30 alarmını kapat"))
     }
 
@@ -449,7 +449,7 @@ class LocalCommandParserTest {
         assertFalse(LogMask.result("read_messages", "WhatsApp, Ali: selam").contains("selam"))
 
         assertEquals(ToolCall("show_alarms"), one("alarmlarımı göster"))
-        assertTrue(p.parse("bütün alarmları kapat").calls.isEmpty())
+        assertEquals(ToolCall("cancel_alarm", mapOf("all" to true)), one("bütün alarmları kapat"))
     }
 
     // ---- Kararlar (4 Aralık) ----

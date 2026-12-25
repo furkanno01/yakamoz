@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Yakamoz</string>
     <string name="accessibility_label">Yakamoz otomasyonu</string>
-    <string name="accessibility_description">Yakamoz\'un, sesli komutla senin yerine Samsung Saat uygulamasında alarm kapatabilmesi ve onayladığın WhatsApp mesajlarını gönderebilmesi için gerekir. Yalnızca Saat ve WhatsApp uygulamalarında, yalnızca sen komut verdiğinde çalışır. Ekran içeriğini kaydetmez ve başka uygulamalara erişmez.</string>
+    <string name="accessibility_description">Yakamoz\'un, onayladığın WhatsApp mesajlarını gönderebilmesi, Spotify\'da istediğin şarkıya dokunabilmesi ve Saat uygulamasında daha önce kurulmuş alarmları kapatabilmesi için gerekir. Yakamoz\'un kendi alarmları için gerekmez. Yalnızca WhatsApp, Spotify ve Saat uygulamalarında, yalnızca sen komut verdiğinde çalışır. Ekran içeriğini kaydetmez ve başka uygulamalara erişmez.</string>
     <string name="shortcut_listen">Şimdi konuş</string>
     <string name="shortcut_listen_long">Yakamoz dinlesin</string>
     <string name="shortcut_wake">Hey Yakamoz</string>

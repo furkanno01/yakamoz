@@ -14,6 +14,10 @@ import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.util.Log
+import com.furkan.asistan.alarm.AlarmService
+import com.furkan.asistan.alarm.AlarmTime
+import com.furkan.asistan.alarm.Alarms
+import com.furkan.asistan.alarm.SnoozeStore
 import com.furkan.asistan.integration.AssistantAccessibilityService
 import com.furkan.asistan.integration.NotificationReader
 import com.furkan.asistan.memory.MemoryStore
@@ -40,6 +44,9 @@ class ToolExecutor(private val context: Context) {
     var homeCity: () -> String = { "" }
     var saveHomeCity: (String) -> Unit = {}
 
+    /** true: alarmları Yakamoz kendisi çalar */
+    var ownAlarms: () -> Boolean = { true }
+
     /** Son işlemi geri alan adım; başka bir işlem yapılınca yenilenir ya da düşer. Dönen metin söylenir. */
     @Volatile private var undo: (() -> String)? = null
     private val alarmPrefs = context.getSharedPreferences("asistan_alarms", Context.MODE_PRIVATE)
@@ -55,10 +62,11 @@ class ToolExecutor(private val context: Context) {
                 "set_volume" -> setVolume(call.str("action"), call.int("level"))
                 "toggle_flashlight" -> flashlight(call.bool("on") ?: true)
                 "set_brightness" -> brightness(call.int("level") ?: 50)
-                "set_alarm" -> alarm(call.int("hour")!!, call.int("minute") ?: 0, call.str("label"))
+                "set_alarm" -> alarm(call.int("hour"), call.int("minute") ?: 0, call.str("label"), call.str("day"), call.str("repeat"), call.int("in_minutes"))
                 "start_timer" -> timer(call.int("seconds")!!)
-                "cancel_alarm" -> cancelAlarm(call.int("hour"), call.int("minute"))
-                "show_alarms" -> { start(Intent(AlarmClock.ACTION_SHOW_ALARMS)); ToolResult(true, "Alarmları açtım.") }
+                "cancel_alarm" -> if (call.args["all"]?.toString() == "true") cancelAllAlarms() else cancelAlarm(call.int("hour"), call.int("minute"))
+                "snooze_alarm" -> snoozeAlarm(call.int("minutes") ?: 10)
+                "show_alarms" -> showAlarms()
                 "cancel_timer" -> { start(Intent(AlarmClock.ACTION_DISMISS_TIMER)); ToolResult(true, "Zamanlayıcıyı iptal ettim.") }
                 "open_app" -> openApp(call.str("app_name")!!)
                 "get_battery" -> battery()
@@ -291,16 +299,107 @@ class ToolExecutor(private val context: Context) {
 
     // ---------- alarm / zamanlayıcı ----------
 
-    private fun alarm(hour: Int, minute: Int, label: String?): ToolResult {
-        if (hour !in 0..23 || minute !in 0..59) return ToolResult(false, "Geçerli bir saat söylemedin.")
+    /** Yakamoz'un kendi alarmı (erişilebilirlik gerekmez). Ayarlardan istenirse telefonun Saat uygulamasına kurulur. */
+    private fun alarm(hour: Int?, minute: Int, label: String?, day: String?, repeat: String?, inMinutes: Int?): ToolResult {
+        val now = System.currentTimeMillis()
+        val rel = inMinutes?.takeIf { it in 1..7 * 1440 }?.let { now + it * 60_000L }
+        val h: Int; val m: Int
+        if (rel != null) Calendar.getInstance().apply { timeInMillis = rel }.let { h = it.get(Calendar.HOUR_OF_DAY); m = it.get(Calendar.MINUTE) }
+        else { h = hour ?: return ToolResult(false, "Saat kaça kurayım?"); m = minute }
+        if (h !in 0..23 || m !in 0..59) return ToolResult(false, "Geçerli bir saat söylemedin.")
+        if (!ownAlarms()) return clockAlarm(h, m, label, day, repeat)
+
+        val days = if (rel != null) 0 else AlarmTime.mask(repeat, day, AlarmTime.once(h, m, day, now))
+        val at = rel ?: if (days != 0) AlarmTime.next(h, m, days, now) else AlarmTime.once(h, m, day, now)
+        val before = Alarms.all(context)
+        val a = Alarms.add(context, h, m, at, days, label.orEmpty())
+        undo = { before.firstOrNull { it.id == a.id }?.let { old -> Alarms.put(context, old) } ?: Alarms.delete(context, a.id); "${a.hm} alarmını kaldırdım." }
+        val text = if (days != 0) "Tamam, ${AlarmTime.daysText(days)} ${a.hm} alarmını kurdum, ilki ${AlarmTime.dayText(at, now)}."
+        else "Alarmı ${AlarmTime.dayText(at, now)} ${a.hm} için kurdum, ${AlarmTime.inText(at, now)} çalacak."
+        return ToolResult(true, text + alarmWarning())
+    }
+
+    /** Alarm duyulmayacaksa kurarken söyle, sabah değil */
+    private fun alarmWarning(): String {
+        val am = context.getSystemService(AudioManager::class.java)
+        return when {
+            am.getStreamVolume(AudioManager.STREAM_ALARM) <= am.getStreamMinVolume(AudioManager.STREAM_ALARM) && am.getStreamMinVolume(AudioManager.STREAM_ALARM) == 0 ->
+                " Dikkat, telefonunun alarm sesi kapalı görünüyor."
+            !context.getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled() ->
+                " Yakamoz'un bildirimleri kapalı, alarm ekranda görünmeyebilir."
+            else -> ""
+        }
+    }
+
+    private fun clockAlarm(h: Int, m: Int, label: String?, day: String?, repeat: String?): ToolResult {
+        val at = AlarmTime.once(h, m, day, System.currentTimeMillis())
+        val days = AlarmTime.mask(repeat, day, at)
+        // Saat uygulamasına tarih verilemiyor: 24 saatten ilerisi yanlış güne kurulurdu
+        if (days == 0 && at - System.currentTimeMillis() > 24 * 3_600_000L)
+            return ToolResult(false, "Saat uygulamasına ileri bir gün için alarm kuramıyorum. Ayarlar'dan \"Alarmları Yakamoz çalsın\" seçeneğini açarsan yapabilirim.")
         val i = Intent(AlarmClock.ACTION_SET_ALARM)
-            .putExtra(AlarmClock.EXTRA_HOUR, hour)
-            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
-            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            .putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, m).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+        if (days != 0) i.putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, ArrayList(AlarmTime.ORDER.filter { days and AlarmTime.bit(it) != 0 }))
         label?.let { i.putExtra(AlarmClock.EXTRA_MESSAGE, it) }
         start(i)
-        alarmPrefs.edit().putInt("last", hour * 60 + minute).apply()
-        return ToolResult(true, "Alarm %02d:%02d için kuruldu.".format(hour, minute))
+        alarmPrefs.edit().putInt("last", h * 60 + m).apply()
+        return ToolResult(true, "Alarm %02d:%02d için kuruldu.".format(h, m))
+    }
+
+    private fun snoozeAlarm(minutes: Int): ToolResult {
+        val at = AlarmService.snoozeCurrent(context, minutes) ?: return ToolResult(false, "Şu an çalan bir alarm yok.")
+        return ToolResult(true, "Tamam, $minutes dakika erteledim. $at gibi yine çalacak.")
+    }
+
+    /** Saat uygulamasının sıradaki alarmı (okumak için izin gerekmez) */
+    private fun nextClockAlarm(): Long? = context.getSystemService(AlarmManager::class.java).nextAlarmClock
+        ?.takeIf { it.showIntent?.creatorPackage == AssistantAccessibilityService.CLOCK_PACKAGE }?.triggerTime
+
+    private fun showAlarms(): ToolResult {
+        val now = System.currentTimeMillis()
+        val own = Alarms.all(context).filter { it.enabled }
+        val snoozed = SnoozeStore.current(context)?.takeIf { it.at > now }
+        val clock = nextClockAlarm()
+        if (own.isEmpty() && snoozed == null && !ownAlarms()) { start(Intent(AlarmClock.ACTION_SHOW_ALARMS)); return ToolResult(true, "Alarmları açtım.") }
+        fun hm(t: Long) = Calendar.getInstance().apply { timeInMillis = t }.let { AlarmTime.hm(it.get(Calendar.HOUR_OF_DAY), it.get(Calendar.MINUTE)) }
+        val parts = own.take(6).map { a -> if (a.days != 0) "${AlarmTime.daysText(a.days)} ${a.hm}" else "${AlarmTime.dayText(a.at, now)} ${a.hm}" }
+        val text = listOfNotNull(
+            if (own.isEmpty()) "Kurulu alarmın yok." else if (own.size == 1) "Bir alarmın var: ${parts[0]}." else "${own.size} alarmın var: ${parts.joinToString(", ")}.",
+            snoozed?.let { "Ertelenen alarm ${hm(it.at)} gibi çalacak." },
+            clock?.let { "Saat uygulamasında da sıradaki alarm ${AlarmTime.dayText(it, now)} ${hm(it)}." },
+        ).joinToString(" ")
+        return ToolResult(true, text, card = mapOf("type" to "alarms"))
+    }
+
+    private fun cancelAllAlarms(): ToolResult {
+        if (AlarmService.dismiss(context, byVoice = true)) Log.i(TAG, "çalan alarm da kapatıldı")
+        SnoozeStore.cancel(context)
+        val on = Alarms.all(context).filter { it.enabled }
+        on.forEach { Alarms.cancel(context, it) }
+        if (on.isNotEmpty()) undo = { on.forEach { Alarms.setEnabled(context, it, true) }; "Alarmları geri açtım." }
+        val clock = if (nextClockAlarm() != null) " Saat uygulamasındaki alarmların duruyor, onları oradan kapatman gerekiyor." else ""
+        return ToolResult(true, (if (on.isEmpty()) "Açık alarmın yoktu." else "${on.size} alarmı kapattım.") + clock)
+    }
+
+    /** Yakamoz'un kendi alarmıysa kapatır; değilse null (Saat uygulamasına bakılır) */
+    private fun cancelOwn(hour: Int?, minute: Int): ToolResult? {
+        if (hour == null && AlarmService.dismiss(context, byVoice = true)) return ToolResult(true, "Alarmı kapattım.")
+        val now = System.currentTimeMillis()
+        val on = Alarms.all(context).filter { it.enabled }
+        val snoozed = SnoozeStore.current(context)
+        val target = if (hour != null) on.firstOrNull { it.hour == hour && it.minute == minute }
+            // "7 alarmını kapat" akşam 7'yi de anlatabilir; sabah 7'de alarm yoksa ona bak
+            ?: on.singleOrNull { it.minute == minute && hour in 1..11 && it.hour == hour + 12 }
+        else {
+            val clock = nextClockAlarm()
+            val first = on.firstOrNull()
+            if (snoozed != null && snoozed.at < (first?.at ?: Long.MAX_VALUE)) { SnoozeStore.cancel(context); return ToolResult(true, "Ertelenen alarmı iptal ettim.") }
+            first?.takeIf { clock == null || it.at <= clock }
+        } ?: return null
+        Alarms.cancel(context, target)
+        undo = { Alarms.setEnabled(context, target, true); "${target.hm} alarmını geri açtım." }
+        val what = if (target.days != 0) "${AlarmTime.daysText(target.days)} ${target.hm}" else "${AlarmTime.dayText(target.at, now)} ${target.hm}"
+        return ToolResult(true, "$what alarmını kapattım.")
     }
 
     /**
@@ -316,6 +415,15 @@ class ToolExecutor(private val context: Context) {
     }
 
     private fun cancelAlarm(hour: Int?, minute: Int?): ToolResult {
+        cancelOwn(hour, minute ?: 0)?.let { return it }
+        // Buradan sonrası yalnızca telefonun Saat uygulamasında kurulmuş alarmlar için
+        if (hour == null && ownAlarms() && nextClockAlarm() == null) return ToolResult(false, "Açık alarmın yok.")
+        if (ownAlarms() && hour != null) {
+            val wanted = "%02d:%02d".format(hour, minute ?: 0)
+            if (context.getSystemService(AlarmManager::class.java).nextAlarmClock == null) return ToolResult(false, "$wanted için kurulu alarm yok.")
+            if (!AssistantAccessibilityService.isEnabled(context))
+                return ToolResult(false, "Bende $wanted alarmı yok. Telefonun Saat uygulamasında kuruluysa oradan kapatman gerekiyor.")
+        }
         var h = hour
         var m = minute ?: 0
         if (h == null) {

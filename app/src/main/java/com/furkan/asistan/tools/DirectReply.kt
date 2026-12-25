@@ -7,7 +7,7 @@ package com.furkan.asistan.tools
  */
 object DirectReply {
     private val ACTIONS = setOf(
-        "set_volume", "toggle_flashlight", "set_brightness", "set_alarm", "start_timer", "cancel_alarm", "show_alarms", "cancel_timer",
+        "set_volume", "toggle_flashlight", "set_brightness", "set_alarm", "start_timer", "cancel_alarm", "show_alarms", "cancel_timer", "snooze_alarm",
         "open_app", "call_contact", "media_control", "play_music", "search_youtube", "start_navigation", "set_reminder", "cancel_reminder",
         "add_to_list", "remove_from_list", "add_note", "open_settings_panel", "undo_last", "web_search", "get_news",
     )
@@ -23,7 +23,7 @@ object DirectReply {
 
     /** Bu işlerden sonra ses başka uygulamadadır (müzik, arama, navigasyon): mikrofon yeniden açılmaz. */
     fun handsOff(call: ToolCall): Boolean = when (call.name) {
-        "call_contact", "play_music", "start_navigation", "open_app", "search_youtube", "show_alarms", "open_settings_panel" -> true
+        "call_contact", "play_music", "start_navigation", "open_app", "search_youtube", "open_settings_panel" -> true
         "media_control" -> call.args["action"]?.toString() != "pause"
         else -> false
     }

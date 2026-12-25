@@ -1,5 +1,17 @@
 # Değişiklikler
 
+## 0.10.0 — 25 Aralık 2026
+
+**Yakamoz artık alarmı kendisi çalıyor (erişilebilirlik gerekmez)**
+- Alarm kurma, kapatma, erteleme ve listeleme telefonun Saat uygulamasından bağımsız; başka ekran açılmıyor.
+- Gün ve tekrar: "cumartesi 9'a", "hafta içi 7'de uyandır", "her pazartesi 8'de", "20 dakika sonra beni uyandır".
+- Çalarken: "alarmı kapat", "ertele", "5 dakika daha", "sus", "kalktım". Bir şey söylerken alarm kısılır.
+- Tam ekran alarm (kilit ekranında da), yavaşça yükselen kendi melodisi ya da telefonun sesi, 5 dakika dokunulmazsa kendiliğinden erteleme.
+- Alarmlar ekranı: ekle, düzenle, aç/kapat, sil; "10 saniye sonra çal" denemesi; alarmı engelleyebilecek ayarlar için uyarılar.
+- Telefon yeniden başlayıp kilidi açılmamış olsa da alarmlar yeniden kurulur; kaçan alarm bildirilir.
+- İsteğe bağlı: sabah alarmını kapatınca gün özeti.
+- İstenirse alarmlar eskisi gibi Saat uygulamasına kurulabilir.
+
 ## 0.9.0 — 25 Aralık 2026
 
 **Düzeltilenler**

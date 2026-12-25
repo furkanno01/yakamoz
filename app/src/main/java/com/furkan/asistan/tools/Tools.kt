@@ -76,21 +76,28 @@ object ToolCatalog {
             listOf(ToolParam("level", "integer", "0-100 arası parlaklık"))
         ),
         ToolSpec(
-            "set_alarm", "Belirtilen saate alarm kurar.",
+            "set_alarm", "Alarm kurar. Saat için hour+minute, 'yarım saat sonra uyandır' gibi isteklerde in_minutes ver. Birden çok alarm için birden çok kez çağır.",
             listOf(
-                ToolParam("hour", "integer", "Saat (0-23)"),
-                ToolParam("minute", "integer", "Dakika (0-59)"),
+                ToolParam("hour", "integer", "Saat (0-23)", required = false),
+                ToolParam("minute", "integer", "Dakika (0-59)", required = false),
+                ToolParam("in_minutes", "integer", "Şu andan kaç dakika sonra", required = false),
+                ToolParam("day", "string", "Hangi gün; söylenmediyse boş (ilk uygun zaman)", required = false,
+                    enumValues = listOf("today", "tomorrow", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")),
+                ToolParam("repeat", "string", "Tekrar: daily (her gün), weekdays (hafta içi), weekend (hafta sonu), weekly (her hafta 'day' günü); tek seferlikse boş", required = false,
+                    enumValues = listOf("daily", "weekdays", "weekend", "weekly")),
                 ToolParam("label", "string", "Alarm etiketi", required = false),
             )
         ),
         ToolSpec(
-            "cancel_alarm", "Kurulu bir alarmı kapatır/iptal eder. Saat verilmezse sıradaki alarm.",
+            "cancel_alarm", "Çalan ya da kurulu bir alarmı kapatır/iptal eder. Saat verilmezse çalan, yoksa sıradaki alarm. Hepsi için all=true.",
             listOf(
+                ToolParam("all", "boolean", "Bütün alarmlar", required = false),
                 ToolParam("hour", "integer", "İptal edilecek alarmın saati (0-23)", required = false),
                 ToolParam("minute", "integer", "Dakika (0-59)", required = false),
             )
         ),
-        ToolSpec("show_alarms", "Saat uygulamasında kurulu alarmların listesini açar.", emptyList()),
+        ToolSpec("show_alarms", "Kurulu alarmları söyler ve gösterir.", emptyList()),
+        ToolSpec("snooze_alarm", "Şu an çalan alarmı erteler.", listOf(ToolParam("minutes", "integer", "Kaç dakika (varsayılan 10)", required = false))),
         ToolSpec("cancel_timer", "Çalışan zamanlayıcıyı iptal eder.", emptyList()),
         ToolSpec(
             "start_timer", "Zamanlayıcı (geri sayım) başlatır.",

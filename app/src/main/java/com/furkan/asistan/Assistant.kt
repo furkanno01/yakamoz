@@ -49,6 +49,7 @@ class Assistant(
     val claude = com.furkan.asistan.gemini.ClaudeClient({ settings.claudeKey }, { settings.claudeModel }, { q -> gemini.systemParts(q) })
     init {
         executor.homeCity = { settings.homeCity }
+        executor.ownAlarms = { settings.ownAlarms }
         executor.saveHomeCity = { settings.homeCity = it }
         // Web araması: önce Groq (anahtar varsa; Gemini kotası harcamaz), olmazsa Gemini + Google araması
         executor.webSearch = { q ->
@@ -155,6 +156,13 @@ class Assistant(
                     note = "Önceki işlemi yapmadım. "
                 }
             }
+        }
+
+        // 1a) Alarm çalıyor: kısa bir söz yeter ("kapat", "sus", "kalktım")
+        if (com.furkan.asistan.alarm.AlarmService.ringing.value != null &&
+            com.furkan.asistan.nlu.TurkishText.normalize(userText).trim().trimEnd('.', '!') in ALARM_STOP_WORDS) {
+            val r = executeSafely(ToolCall("cancel_alarm"), Origin.LOCAL)
+            return remember(userText, Reply(r.message, "yerel", handsOff = true))
         }
 
         // 1b) "Hangisi?" sorusunun cevabı mı?
@@ -429,6 +437,7 @@ class Assistant(
         private const val TAINT_TURNS = 6
 
         private val TR = java.util.Locale.forLanguageTag("tr-TR")
+        private val ALARM_STOP_WORDS = setOf("kapat", "sus", "sustur", "dur", "durdur", "tamam", "yeter", "kes", "kapa", "kalktım", "uyandım", "tamam kalktım", "tamam uyandım", "tamam kapat")
         /** Seçim / eksik bilgi sorusunun cevabı için süre */
         private const val ANSWER_TIMEOUT_MS = 60_000L
         /** Bu süre içinde yeniden açılan mikrofon aynı konuşmanın devamı sayılır */

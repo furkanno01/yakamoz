@@ -97,6 +97,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun submitText(text: String) { showChat.value = true; engine.submitText(text) }
     fun clearChat() { engine.clearChat(); showChat.value = false }
 
+    /** Durum çubuğundaki alarm simgesinden açıldı */
+    val openAlarms = MutableStateFlow(false)
+
     /** Ana ekran mı sohbet mi: açılışta ve uzun aradan sonra hep ana ekran. */
     val showChat = MutableStateFlow(false)
     private var backgroundAt = 0L

@@ -97,6 +97,8 @@ class LocalCommandParser(
         }
         rx("^(.+?) (?:diye )?not (?:al|et|tut)$").find(s)?.let { return ToolCall("add_note", mapOf("text" to it.groupValues[1])) }
         // ---- kişisel hafıza ----
+        // "sonra" kelimesinden bölünmeden önce
+        parseRelativeAlarm(s)?.let { return it }
         // "annem rehberdeki Ayşe", "eşim rehberde Deniz diye kayıtlı"
         rx("^(?:benim )?(\\S+(?: \\S+)?) rehberde(?:ki)? (.+?)(?: kişisi)?(?: (?:diye|olarak) kayıtlı)?$").find(s)?.let {
             if (!rx("\\b(?:ara|yaz|oku|bul|var|kim|kaç|sil|ekle)\\b|\\b(?:mı|mi|mu|mü)\\b").containsMatchIn(it.groupValues[2]))
@@ -460,15 +462,31 @@ class LocalCommandParser(
         return ToolCall("start_timer", mapOf("seconds" to seconds))
     }
 
+    private fun parseRelativeAlarm(s: String): ToolCall? {
+        if (isCancel(s)) return null
+        val m = rx("^(?:beni |bana )?((?:\\d{1,2} saat )?(?:\\d{1,3} dakika )?)(?:sonra|sonraya|sonrası için) (?:beni |bana |bir )*(?:uyandır|uyandırır mısın|alarm (?:kur|kurar mısın|ayarla|ekle))$").find(s) ?: return null
+        val sec = parseDurationSeconds(m.groupValues[1]) ?: return null
+        return ToolCall("set_alarm", mapOf("in_minutes" to sec / 60))
+    }
+
     private fun parseAlarm(s: String): ToolCall? {
+        // Çalan alarm: "alarmı ertele", "10 dakika ertele", "5 dakika daha"
+        rx("^(?:alarmı )?(?:bana )?(?:(\\d{1,3}) dakika )?(?:sonraya )?(?:ertele|erteler misin)$|^(?:alarmı )?(\\d{1,3}) dakika daha(?: uyuyayım| uyuyacağım| ver)?$").find(s)?.let {
+            val n = (it.groupValues[1].ifEmpty { it.groupValues[2] }).toIntOrNull()
+            return if (n == null) ToolCall("snooze_alarm") else ToolCall("snooze_alarm", mapOf("minutes" to n))
+        }
         if (!rx("\\b(alarm|uyandır)\\w*").containsMatchIn(s)) return null
+        if (rx("^(?:kurulu )?alarmlar(?:ım|ımı|ı)?(?: oku| söyle| neler)?$|^hangi alarmlar(?:ım)? (?:var|kurulu)$|^(?:kurulu )?alarm(?:ım)? var mı$|^alarm(?:ım)? kaçta$").matches(s)) return ToolCall("show_alarms")
         if (rx("\\balarmlar\\w*|\\balarm listesi").containsMatchIn(s) && rx("\\b(göster|aç|listele|neler)\\w*").containsMatchIn(s) && !isCancel(s))
             return ToolCall("show_alarms")
-        // Göreli alarm ("1 saat sonra alarm kur") saat sanılmasın → Gemini
-        if (rx("\\b\\d+ (?:saat|dakika)\\w* (?:sonra|içinde)").containsMatchIn(s)) return null
+        // "20 dakika sonra beni uyandır", "1 saat 30 dakika sonraya alarm kur"
+        if (rx("\\b\\d+ (?:saat|dakika)\\w* (?:sonra|içinde)").containsMatchIn(s)) {
+            return parseRelativeAlarm(s)
+        }
         if (isCancel(s)) {
-            // "bütün alarmları kapat": tek alarmı kapatıp "kapattım" demeyelim
-            if (rx("\\b(bütün|tüm|hepsini|tümünü)\\b").containsMatchIn(s)) return null
+            if (rx("\\b(bütün|tüm|hepsini|tümünü)\\b").containsMatchIn(s)) return ToolCall("cancel_alarm", mapOf("all" to true))
+            // Gün söylendi ama saat yok: hangisi olduğu belirsiz, sıradakini kapatma
+            if (parseClock(s) == null && WEEKDAYS.containsMatchIn(s)) return null
             val clock = parseClock(s)
             // Sayı var ama saat anlaşılmadıysa sıradaki alarmı kapatma (yanlış alarm)
             if (clock == null && rx("\\d").containsMatchIn(s)) return null
@@ -476,7 +494,20 @@ class LocalCommandParser(
             else ToolCall("cancel_alarm", mapOf("hour" to clock.first, "minute" to clock.second))
         }
         val (h, m) = parseClock(s) ?: return null
-        return ToolCall("set_alarm", mapOf("hour" to h, "minute" to m))
+        val args = mutableMapOf<String, Any>("hour" to h, "minute" to m)
+        val weekday = WEEKDAYS.find(s)?.groupValues?.get(1)?.let { EN_DAYS.getValue(it) }
+        when {
+            rx("\\bhafta içi\\b|\\biş günleri\\b").containsMatchIn(s) -> args["repeat"] = "weekdays"
+            rx("\\bhafta son(?:u|ları)\\b").containsMatchIn(s) -> args["repeat"] = "weekend"
+            // Birden çok gün ("pazartesi ve çarşamba"): burada karışır, yapay zekâ ayrı ayrı kursun
+            weekday != null && WEEKDAYS.findAll(s).count() > 1 -> return null
+            weekday != null -> { args["day"] = weekday; if (rx("\\bher (?:hafta )?(?:pazar|salı|çarşamba|perşembe|cuma)|(?:leri|ları)\\b").containsMatchIn(s)) args["repeat"] = "weekly" }
+            rx("\\bher (?:gün|sabah|akşam|gece|öğlen)\\b").containsMatchIn(s) -> args["repeat"] = "daily"
+            rx("\\böbür gün\\b").containsMatchIn(s) ->
+                args["day"] = EN_DAYS.entries.first { WEEKDAY_NUM[it.key] == (today().get(java.util.Calendar.DAY_OF_WEEK) + 1) % 7 + 1 }.value
+            rx("\\byarın\\b").containsMatchIn(s) -> args["day"] = "tomorrow"
+        }
+        return ToolCall("set_alarm", args)
     }
 
     private fun parsePanel(s: String): ToolCall? {
@@ -581,6 +612,8 @@ class LocalCommandParser(
             "çarşamba" to java.util.Calendar.WEDNESDAY, "perşembe" to java.util.Calendar.THURSDAY,
             "cuma" to java.util.Calendar.FRIDAY, "cumartesi" to java.util.Calendar.SATURDAY, "pazar" to java.util.Calendar.SUNDAY,
         )
+        private val EN_DAYS = mapOf("pazartesi" to "monday", "salı" to "tuesday", "çarşamba" to "wednesday", "perşembe" to "thursday",
+            "cuma" to "friday", "cumartesi" to "saturday", "pazar" to "sunday")
         private val ADDRESS_WORDS = rx("\\b(?:mah(?:alle\\w*)?|sok(?:ak\\w*|ağ\\w*)?|cad(?:de\\w*)?|bulvar\\w*|apartman\\w*|apt|sitesi\\w*|blok\\w*|no|numara)\\b")
         private val MUSIC_END = rx("\\b(çal|çalar mısın|çalsana|çalabilir misin|dinlet|oynat|dinlemek istiyorum)$")
         private val MULTI_CALL = rx("^(.+?) ve (.+?) (?:ara|arar mısın|arayın|arasana)$")

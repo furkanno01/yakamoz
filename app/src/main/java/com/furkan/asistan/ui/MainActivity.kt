@@ -123,7 +123,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Uygulama hep koyu: durum çubuğu simgeleri telefon açık temadayken de beyaz olsun
+        val bar = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(bar, bar)
         AppContainer.init(this)
         setContent { GeceTheme { AppRoot(vm) } }
         if (savedInstanceState == null) handleLaunch(intent, fresh = true)
@@ -139,6 +141,7 @@ class MainActivity : ComponentActivity() {
     private fun handleLaunch(intent: android.content.Intent?, fresh: Boolean) {
         when (com.furkan.asistan.launch.LaunchActions.classify(intent?.action, fresh)) {
             com.furkan.asistan.launch.LaunchActions.Kind.LISTEN -> window.decorView.postDelayed({ vm.listenNow() }, 300)
+            com.furkan.asistan.launch.LaunchActions.Kind.ALARMS -> vm.openAlarms.value = true
             com.furkan.asistan.launch.LaunchActions.Kind.TOGGLE_WAKE -> vm.toggleWake()
             com.furkan.asistan.launch.LaunchActions.Kind.ENABLE_WAKE -> vm.enableWake()
             com.furkan.asistan.launch.LaunchActions.Kind.NORMAL_OPEN -> if (vm.listenOnOpen) window.decorView.postDelayed({ vm.listenNow() }, 300)
@@ -156,11 +159,13 @@ internal val RUNTIME_PERMISSIONS = arrayOf(
     Manifest.permission.WRITE_CALENDAR,
 )
 
-enum class Screen { Home, Settings, Memory }
+enum class Screen { Home, Settings, Memory, Alarms }
 
 @Composable
 fun AppRoot(vm: AssistantViewModel) {
     var screen by remember { mutableStateOf(Screen.Home) }
+    val openAlarms by vm.openAlarms.collectAsState()
+    LaunchedEffect(openAlarms) { if (openAlarms) { screen = Screen.Alarms; vm.openAlarms.value = false } }
     BackHandler(enabled = screen != Screen.Home) { screen = Screen.Home }
     Box(Modifier.fillMaxSize().background(G.Bg)) {
         AnimatedContent(
@@ -172,9 +177,10 @@ fun AppRoot(vm: AssistantViewModel) {
             label = "screen"
         ) { s ->
             when (s) {
-                Screen.Home -> HomeScreen(vm, onSettings = { screen = Screen.Settings }, onMemory = { screen = Screen.Memory })
+                Screen.Home -> HomeScreen(vm, onSettings = { screen = Screen.Settings }, onMemory = { screen = Screen.Memory }, onAlarms = { screen = Screen.Alarms })
                 Screen.Settings -> SettingsScreen(vm, onBack = { screen = Screen.Home })
                 Screen.Memory -> MemoryScreen(onBack = { screen = Screen.Home })
+                Screen.Alarms -> AlarmsScreen(onBack = { screen = Screen.Home })
             }
         }
     }
@@ -188,7 +194,7 @@ private fun greeting(): String = when (Calendar.getInstance().get(Calendar.HOUR_
 }
 
 @Composable
-fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> Unit) {
+fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> Unit, onAlarms: () -> Unit) {
     val state by vm.state.collectAsState()
     val ctx = LocalContext.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -274,7 +280,7 @@ fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> U
                 state.s.lowStorageMb?.let { Banner("Telefonda $it MB boş alan kaldı; uygulama kararsız çalışabilir.") }
                 if (state.s.apiKeyMasked == "girilmedi" && state.s.groqKeyMasked == "girilmedi" && state.s.claudeKeyMasked == "girilmedi")
                     Banner("Yapay zekâ anahtarı yok: sadece temel komutlar çalışır.", action = "Ayarlar", onAction = onSettings)
-                if (state.s.accessibilityLost) Banner("Erişilebilirlik izni kapanmış: Spotify, WhatsApp ve alarm kapatma çalışmaz.", action = "Aç", onAction = {
+                if (state.s.accessibilityLost) Banner("Erişilebilirlik izni kapanmış: Spotify'da şarkı açma ve WhatsApp'ta ilk mesaj çalışmaz.", action = "Aç", onAction = {
                     runCatching { ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                     vm.dismissAccessibilityWarning()
                 })
@@ -290,9 +296,9 @@ fun HomeScreen(vm: AssistantViewModel, onSettings: () -> Unit, onMemory: () -> U
                 HomeIdle(Modifier.weight(1f), level, state.s.userName, if (state.s.wakeEnabled) state.s.wakePhrase else "",
                     onRoutine = { vm.submitText("günaydın") },
                     onMusic = { vm.submitText("spotify müzik başlat") },
-                    onListen = { mic() }, onHelp = { vm.submitText("neler yapabilirsin") })
+                    onListen = { mic() }, onHelp = { vm.submitText("neler yapabilirsin") }, onAlarms = onAlarms)
             } else {
-                ChatList(state.messages, Modifier.weight(1f), onPause = { vm.submitText("durdur") }, onTry = { vm.submitText(it) })
+                ChatList(state.messages, Modifier.weight(1f), onPause = { vm.submitText("durdur") }, onTry = { vm.submitText(it) }, onAlarms = onAlarms)
             }
 
             AnimatedVisibility(state.pendingQuestion != null, enter = fadeIn() + scaleIn(initialScale = 0.96f), exit = fadeOut() + scaleOut(targetScale = 0.96f)) {
@@ -341,13 +347,16 @@ private fun phaseText(p: Phase) = when (p) {
 }
 
 @Composable
-private fun HomeIdle(modifier: Modifier, level: () -> Float, name: String, wakePhrase: String, onRoutine: () -> Unit, onMusic: () -> Unit, onListen: () -> Unit, onHelp: () -> Unit) {
+private fun HomeIdle(modifier: Modifier, level: () -> Float, name: String, wakePhrase: String, onRoutine: () -> Unit, onMusic: () -> Unit, onListen: () -> Unit, onHelp: () -> Unit, onAlarms: () -> Unit) {
     val rise = remember { Animatable(0f) }
     LaunchedEffect(Unit) { rise.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
     val date = remember { SimpleDateFormat("EEEE, d MMMM", Locale.forLanguageTag("tr-TR")).format(Date()).replaceFirstChar { it.titlecase() } }
     Column(modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-            Text(date, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = G.TextMuted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(date, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = G.TextMuted)
+                NextAlarmChip(onAlarms)
+            }
             Text(if (name.isBlank()) greeting() else "${greeting()},\n$name", fontSize = 40.sp, lineHeight = 44.sp, fontWeight = FontWeight.Bold, color = G.Text,
                 modifier = Modifier.padding(top = 6.dp).graphicsRise(rise.value))
         }
@@ -374,7 +383,7 @@ private fun HomeIdle(modifier: Modifier, level: () -> Float, name: String, wakeP
 }
 
 @Composable
-private fun ChatList(messages: List<ChatMessage>, modifier: Modifier, onPause: () -> Unit, onTry: (String) -> Unit) {
+private fun ChatList(messages: List<ChatMessage>, modifier: Modifier, onPause: () -> Unit, onTry: (String) -> Unit, onAlarms: () -> Unit) {
     val listState = rememberLazyListState()
     val lastId = messages.lastOrNull()?.id
     LaunchedEffect(lastId) { if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1) }
@@ -387,6 +396,7 @@ private fun ChatList(messages: List<ChatMessage>, modifier: Modifier, onPause: (
                     m.card?.get("type") == "weather" -> WeatherCard(m.card, m.source)
                     m.card?.get("type") == "music" -> MusicCard(m.card, m.source, live = m.id == lastId, onPause)
                     m.card?.get("type") == "choice" -> ChoiceCard(m.text, m.card["options"].orEmpty().split("\n"), live = m.id == lastId, m.source, onTry)
+                    m.card?.get("type") == "alarms" -> AlarmSummaryCard(m.text, m.source, onAlarms)
                     m.card?.get("type") == "help" -> HelpCard(onTry)
                     else -> ReplyCard(m.text, m.source, m.source == "hata")
                 }

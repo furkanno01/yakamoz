@@ -11,6 +11,9 @@ import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.furkan.asistan.alarm.AlarmService
+import com.furkan.asistan.alarm.Alarms
+import com.furkan.asistan.alarm.SnoozeStore
 import com.furkan.asistan.conversation.Phase
 import com.furkan.asistan.productivity.ReminderReceiver
 import com.furkan.asistan.productivity.Reminders
@@ -157,9 +160,88 @@ class CihazTesti {
         val n = Reminders.all(ctx).single()
         assertEquals(r.id, n.id); assertTrue(n.at > r.at)
         ctx.sendBroadcast(Intent(ctx, ReminderReceiver::class.java).setAction(Reminders.ACTION_SNOOZE).putExtra("id", r.id).putExtra("text", r.text).putExtra("minutes", 10))
-        Thread.sleep(1500)
+        // İlk yayın hatırlatmayı sesli okurken ikinci yayın sırada bekler (en çok ~9 sn)
+        val end = System.currentTimeMillis() + 12_000
+        while (Reminders.all(ctx).size < 2 && System.currentTimeMillis() < end) Thread.sleep(200)
         assertEquals(2, Reminders.all(ctx).size)
         say("hatırlatmalarımı oku")
+    }
+
+    /** Yakamoz'un kendi alarmı: kur, listele, kapat, geri al (erişilebilirlik servisi olmadan) */
+    @Test fun alarmKurKapat() {
+        Alarms.all(ctx).forEach { Alarms.delete(ctx, it.id) }; SnoozeStore.cancel(ctx)
+        assertFalse(com.furkan.asistan.integration.AssistantAccessibilityService.isEnabled(ctx))
+        assertTrue(say("yarın 7'ye alarm kur").contains("07:00"))
+        assertTrue(say("hafta içi 6 buçukta uyandır").contains("afta içi 06:30"))
+        assertEquals(2, Alarms.all(ctx).size)
+        assertTrue(ctx.getSystemService(android.app.AlarmManager::class.java).nextAlarmClock.showIntent.creatorPackage == ctx.packageName)
+        assertTrue(say("alarmlarım neler").contains("2 alarmın var"))
+        assertTrue(say("7 alarmını kapat").contains("kapattım")); assertEquals(1, Alarms.all(ctx).size)
+        assertTrue(say("geri al").contains("geri açtım")); assertEquals(2, Alarms.all(ctx).size)
+        assertTrue(say("bütün alarmları kapat").contains("2 alarmı"))
+        assertTrue(Alarms.all(ctx).none { it.enabled })
+        say("geri al"); assertEquals(2, Alarms.all(ctx).count { it.enabled })
+        // Yeniden başlatma / saat dilimi değişimi yolu
+        Alarms.rescheduleAll(ctx); assertEquals(2, Alarms.all(ctx).count { it.enabled })
+        say("bütün alarmları kapat"); assertTrue(say("alarmı kapat").contains("yok"))
+        Alarms.all(ctx).forEach { Alarms.delete(ctx, it.id) }
+    }
+
+    /** Uygulama arka plandayken gerçekten çalıyor mu; ses, ekran, sesle erteleme ve kapatma */
+    @Test fun alarmGercektenCalar() {
+        Alarms.all(ctx).forEach { Alarms.delete(ctx, it.id) }; SnoozeStore.cancel(ctx)
+        sh("input keyevent KEYCODE_HOME"); sh("input keyevent KEYCODE_SLEEP"); Thread.sleep(1500)
+        val at = System.currentTimeMillis() + 6000
+        val c = java.util.Calendar.getInstance().apply { timeInMillis = at }
+        Alarms.add(ctx, c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), at, 0, "Deneme")
+        val end = at + 15_000
+        while (AlarmService.ringing.value == null && System.currentTimeMillis() < end) Thread.sleep(50)
+        Log.i("YAKTEST", "alarm gecikmesi: ${System.currentTimeMillis() - at} ms")
+        assertTrue("çalmalı", AlarmService.ringing.value != null)
+        assertEquals("tek seferlik alarm listeden düşmeli", 0, Alarms.all(ctx).size)
+        Thread.sleep(3500)
+        val audio = sh("dumpsys audio")
+        assertTrue(ctx.getSystemService(AudioManager::class.java).activePlaybackConfigurations.any { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM })
+        assertTrue("alarm sesi çalıyor olmalı", audio.lines().any { it.contains("USAGE_ALARM") && it.contains("state:started") })
+        assertTrue("ekran yanmalı", ctx.getSystemService(android.os.PowerManager::class.java).isInteractive)
+        val top = sh("dumpsys activity activities").lines().firstOrNull { it.contains("ResumedActivity") }.orEmpty()
+        Log.i("YAKTEST", "öndeki ekran: $top"); shot("9-alarm")
+        assertTrue(top, top.contains("AlarmActivity"))
+        assertTrue(say("5 dakika ertele").contains("5 dakika erteledim")); Thread.sleep(800)
+        assertEquals(null, AlarmService.ringing.value); assertTrue(SnoozeStore.current(ctx) != null)
+        assertTrue(say("alarmı kapat").contains("rtelenen")); assertEquals(null, SnoozeStore.current(ctx))
+        assertFalse(sh("dumpsys activity services ${ctx.packageName}").contains("AlarmService"))
+        // Yeniden çaldır, tek kelimeyle sustur
+        val t2 = System.currentTimeMillis() + 2000; Alarms.add(ctx, 0, 0, t2, 0, "")
+        while (AlarmService.ringing.value == null && System.currentTimeMillis() < t2 + 10_000) Thread.sleep(50)
+        assertTrue(say("sus").contains("kapattım")); Thread.sleep(800)
+        val left = sh("dumpsys audio").lines().filter { it.contains("USAGE_ALARM") && it.contains("state:started") }
+        left.forEach { Log.i("YAKTEST", "kalan ses: $it") }
+        // Sistemin kendi listesi: şu an etkin olan alarm sesi kalmamalı
+        val active = ctx.getSystemService(AudioManager::class.java).activePlaybackConfigurations.count { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM }
+        assertEquals("alarm sesi susmalı", 0, active)
+        sh("input keyevent KEYCODE_WAKEUP")
+    }
+
+    /** Alarm ekranlarının görüntüsü */
+    @Test fun alarmEkranlari() {
+        Alarms.all(ctx).forEach { Alarms.delete(ctx, it.id) }
+        say("yarın 7'ye alarm kur"); say("hafta içi 6 buçukta uyandır"); say("pazar 10'a alarm kur"); say("pazar 10 alarmını kapat")
+        val act = inst.startActivitySync(Intent(ctx, MainActivity::class.java).setAction(com.furkan.asistan.launch.LaunchActions.ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        Thread.sleep(2500); cizim(act.window.decorView, "10-alarm-listesi")
+        Log.i("YAKTEST", "odak: ${act.hasWindowFocus()} " + sh("dumpsys window").lines().firstOrNull { it.contains("mCurrentFocus") })
+        dokun(act, 0.5f, 0.246f); Thread.sleep(1500); cizim(act.window.decorView, "13-alarm-ekle")
+        // Pazartesi + Salı seç, kaydet
+        val y = alarmFormu
+        dokun(act, y.first.first, y.first.second); dokun(act, y.second.first, y.second.second); Thread.sleep(600); cizim(act.window.decorView, "14-gunler")
+        inst.runOnMainSync { act.onBackPressed() }; Thread.sleep(1500); cizim(act.window.decorView, "11-ana-alarm")
+        ctx.startForegroundService(Intent(ctx, AlarmService::class.java).setAction(AlarmService.RING).putExtra("hm", "07:00").putExtra("label", "İşe git").putExtra("snoozes", 0))
+        val mon = inst.addMonitor(com.furkan.asistan.alarm.AlarmActivity::class.java.name, null, false)
+        val a = inst.waitForMonitorWithTimeout(mon, 8000); Thread.sleep(1500)
+        if (a != null) cizim(a.window.decorView, "12-calan-alarm")
+        AlarmService.dismiss(ctx); Thread.sleep(1000)
+        assertTrue(a != null); assertTrue("ekran kapanmalı", a!!.isFinishing || a.isDestroyed)
+        Alarms.all(ctx).forEach { Alarms.delete(ctx, it.id) }
     }
 
     /** Ekran açılır, yazılı komutlar motor üzerinden biter, balon başka uygulamadayken çıkar ve kaybolur. */
@@ -194,6 +276,17 @@ class CihazTesti {
         val end = System.currentTimeMillis() + 45_000
         while (AppContainer.engine.state.value.phase != Phase.IDLE && System.currentTimeMillis() < end) Thread.sleep(150)
         assertEquals(Phase.IDLE, AppContainer.engine.state.value.phase)
+    }
+
+    private val alarmFormu = (0.13f to 0.60f) to (0.25f to 0.60f)
+
+    /** Pencerenin içine oransal konumla dokunur */
+    private fun dokun(act: android.app.Activity, x: Float, y: Float) {
+        val v = act.window.decorView; val t = android.os.SystemClock.uptimeMillis()
+        for ((action, dt) in listOf(android.view.MotionEvent.ACTION_DOWN to 0L, android.view.MotionEvent.ACTION_UP to 60L)) {
+            val e = android.view.MotionEvent.obtain(t, t + dt, action, v.width * x, v.height * y, 0)
+            inst.runOnMainSync { v.dispatchTouchEvent(e) }; e.recycle(); Thread.sleep(60)
+        }
     }
 
     /** Ekran kartından bağımsız, yazılımla çizilmiş görüntü (emülatör penceresi siyah kalabiliyor) */

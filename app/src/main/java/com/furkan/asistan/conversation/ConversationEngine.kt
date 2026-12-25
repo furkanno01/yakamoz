@@ -189,7 +189,7 @@ class ConversationEngine(
         val normalized = TurkishText.normalize(text).trim().trimEnd('.', '!', '?')
         var command = text
         // Onay ya da seçim beklerken "tamam" / "iptal" cevaptır; oturumu kapatma
-        if (!assistant.awaitingAnswer && normalized in STOP_PHRASES) {
+        if (!assistant.awaitingAnswer && normalized in STOP_PHRASES && com.furkan.asistan.alarm.AlarmService.ringing.value == null) {
             // P2-5: müzik çalarken "dur" oturumu kapatmak yerine müziği durdursun
             if (normalized in PAUSE_WORDS && isMediaPlaying()) command = "durdur"
             else { endSession("Görüşürüz."); return }

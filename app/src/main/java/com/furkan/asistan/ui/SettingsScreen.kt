@@ -247,7 +247,7 @@ fun SettingsScreen(vm: AssistantViewModel, onBack: () -> Unit) {
                 val accOn = remember { AssistantAccessibilityService.isEnabled(ctx) }
                 val notifOn = remember { NotificationReader.isEnabled(ctx) }
                 SectionCard(R.drawable.ic_shield, G.Amber, G.AmberBg, "İzinler") {
-                    PermRow("Erişilebilirlik", "Alarm kapatma, WhatsApp gönderme, Spotify", accOn)
+                    PermRow("Erişilebilirlik", "WhatsApp'ta ilk mesaj, Spotify'da şarkı seçme, Saat uygulamasındaki eski alarmlar", accOn)
                     if (!accOn) {
                         Hint("1) Uygulama bilgisi → ⋮ → \"Kısıtlı ayarlara izin ver\"\n2) Erişilebilirlik → Yüklü uygulamalar → \"Yakamoz otomasyonu\" → Aç")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
